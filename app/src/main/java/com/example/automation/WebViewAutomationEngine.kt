@@ -359,26 +359,36 @@ class WebViewAutomationEngine(
             isPageLoading = true
             wv.loadUrl(url)
         }
-        val deadline = System.currentTimeMillis() + 14_000L
+        val deadline = System.currentTimeMillis() + 15_000L
+        val targetHost = runCatching { android.net.Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
             val readyInfo = evalJsJson(
                 """
                 (function() {
                   var txt = ((document.body && document.body.innerText) || '').trim();
+                  var href = (window.location.href || '').toLowerCase();
                   return JSON.stringify({
                     ready: document.readyState === 'complete',
                     interactive: document.readyState === 'interactive',
                     hasContent: txt.length > 20,
-                    url: window.location.href || ''
+                    isStandby: href.startsWith('https://localhost/'),
+                    url: href
                   });
                 })();
                 """.trimIndent()
             )
-            if (readyInfo != null && (readyInfo.optBoolean("ready") || (readyInfo.optBoolean("interactive") && readyInfo.optBoolean("hasContent")))) {
-                break
+            if (readyInfo != null) {
+                val isStandby = readyInfo.optBoolean("isStandby", false)
+                val ready = readyInfo.optBoolean("ready", false)
+                val hasContent = readyInfo.optBoolean("hasContent", false)
+                val currentUrl = readyInfo.optString("url", "")
+                val hostMatched = targetHost.isBlank() || !isStandby || currentUrl.contains(targetHost)
+                if (!isStandby && hostMatched && ready && hasContent) {
+                    break
+                }
             }
-            delay(160)
+            delay(180)
         }
         waitTick(settleMs)
         return getWebViewUrl()
@@ -790,35 +800,200 @@ class WebViewAutomationEngine(
         }
     }
 
-    private suspend fun fillDetailsNameAndReadUsername(displayName: String): String {
-        val nameQuoted = JSONObject.quote(displayName)
+    private suspend fun isDetailsNameInputEmpty(): Boolean {
         val res = evalJsJson(
             """
             (function() {
-              var val = $nameQuoted;
-              var inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"])'));
-              var getMeta = function(i) {
-                return ((i.name || '') + ' ' + (i.id || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '') + ' ' + (i.getAttribute('autocomplete') || '')).toLowerCase();
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) { return; }
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                };
+                visit(document);
+                return out;
               };
-              var uInput = inputs.find(function(i) { return getMeta(i).includes('username'); }) || (inputs.length >= 2 && inputs[0].value ? inputs[0] : null);
-              var username = uInput ? String(uInput.value || '').trim() : '';
-              var nInput = inputs.find(function(i) {
-                if (i === uInput || i.disabled || i.readOnly) return false;
-                var m = getMeta(i);
-                return m.includes('name') && !m.includes('username');
-              });
-              if (nInput) {
-                nInput.focus();
-                var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-                if (setter) setter.call(nInput, val); else nInput.value = val;
-                nInput.dispatchEvent(new Event('input', { bubbles: true }));
-                nInput.dispatchEvent(new Event('change', { bubbles: true }));
-              }
-              return JSON.stringify({ username: username || 'meta_user' });
+              var isVisible = function(n) {
+                if (!n) return false;
+                var cur = n;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  cur = cur.parentElement;
+                }
+                var r = n.getBoundingClientRect();
+                return r.width > 12 && r.height > 8;
+              };
+              var body = ((document.body && document.body.innerText) || '').toLowerCase();
+              var isDetails = body.includes('edit your meta ai details') || body.includes('name (optional)');
+              if (!isDetails) return JSON.stringify({ isDetails: false, empty: false });
+              var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])')
+                .filter(function(i) { return isVisible(i) && !i.disabled && !i.readOnly; });
+              var anyEmpty = inputs.some(function(i) { return !String(i.value || '').trim(); });
+              return JSON.stringify({ isDetails: true, empty: anyEmpty });
             })();
             """.trimIndent()
-        )
-        return res?.optString("username", "meta_user") ?: "meta_user"
+        ) ?: return false
+        return res.optBoolean("isDetails") && res.optBoolean("empty")
+    }
+
+    private suspend fun fillDetailsNameAndReadUsername(displayName: String): String {
+        val nameQuoted = JSONObject.quote(displayName)
+        var lastUsername = ""
+
+        repeat(5) { attempt ->
+            checkNotStopped()
+            val res = evalJsJson(
+                """
+                (function() {
+                  var val = $nameQuoted;
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) { return; }
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    };
+                    visit(document);
+                    return out;
+                  };
+                  var isVisible = function(n) {
+                    if (!n) return false;
+                    var cur = n;
+                    while (cur && cur.nodeType === 1) {
+                      var st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                      cur = cur.parentElement;
+                    }
+                    var r = n.getBoundingClientRect();
+                    return r.width > 12 && r.height > 8;
+                  };
+                  var getMeta = function(i) {
+                    var parts = [
+                      i.name || '',
+                      i.id || '',
+                      i.placeholder || '',
+                      i.getAttribute('aria-label') || '',
+                      i.getAttribute('autocomplete') || ''
+                    ];
+                    var labelledBy = i.getAttribute('aria-labelledby');
+                    if (labelledBy) {
+                      labelledBy.split(/\s+/).forEach(function(lid) {
+                        var le = document.getElementById(lid);
+                        if (le) parts.push(le.innerText || le.textContent || '');
+                      });
+                    }
+                    if (i.id) {
+                      try {
+                        var forLbl = document.querySelector('label[for="' + CSS.escape(i.id) + '"]');
+                        if (forLbl) parts.push(forLbl.innerText || forLbl.textContent || '');
+                      } catch(e) {}
+                    }
+                    var wrapLbl = i.closest && i.closest('label');
+                    if (wrapLbl) parts.push(wrapLbl.innerText || wrapLbl.textContent || '');
+                    var p = i.parentElement;
+                    for (var depth = 0; depth < 3 && p; depth++) {
+                      var nestedInputs = p.querySelectorAll ? p.querySelectorAll('input').length : 99;
+                      if (nestedInputs <= 1) {
+                        parts.push(p.innerText || p.textContent || '');
+                      }
+                      p = p.parentElement;
+                    }
+                    return parts.join(' ').replace(/\s+/g, ' ').toLowerCase();
+                  };
+
+                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])')
+                    .filter(isVisible);
+
+                  var uInput = inputs.find(function(i) {
+                    var m = getMeta(i);
+                    return m.includes('username');
+                  }) || (inputs.length >= 2 && String(inputs[0].value || '').trim().length > 0 ? inputs[0] : null);
+
+                  var username = uInput ? String(uInput.value || '').trim() : '';
+
+                  var nInput = inputs.find(function(i) {
+                    if (i === uInput || i.disabled || i.readOnly) return false;
+                    var m = getMeta(i);
+                    return m.includes('name (optional)') || (m.includes('name') && !m.includes('username'));
+                  });
+                  if (!nInput) {
+                    nInput = inputs.find(function(i) {
+                      if (i === uInput || i.disabled || i.readOnly) return false;
+                      var m = getMeta(i);
+                      return m.includes('optional');
+                    });
+                  }
+                  if (!nInput) {
+                    nInput = inputs.find(function(i) {
+                      return i !== uInput && !i.disabled && !i.readOnly;
+                    });
+                  }
+
+                  if (!nInput) {
+                    return JSON.stringify({ username: username, nameFound: false, retained: false, inputCount: inputs.length });
+                  }
+
+                  if (nInput.scrollIntoView) nInput.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  nInput.focus();
+                  try { nInput.click(); } catch(e) {}
+                  try { if (nInput._valueTracker && nInput._valueTracker.setValue) nInput._valueTracker.setValue('__reset__'); } catch(e) {}
+                  var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                  if (setter) setter.call(nInput, val); else nInput.value = val;
+                  try {
+                    nInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+                  } catch(e) {
+                    nInput.dispatchEvent(new Event('input', { bubbles: true }));
+                  }
+                  nInput.dispatchEvent(new Event('change', { bubbles: true }));
+                  try { nInput.dispatchEvent(new Event('blur', { bubbles: true })); } catch(e) {}
+
+                  return JSON.stringify({
+                    username: username,
+                    nameFound: true,
+                    value: String(nInput.value || ''),
+                    inputCount: inputs.length
+                  });
+                })();
+                """.trimIndent()
+            )
+            if (res != null) {
+                val u = res.optString("username", "").trim()
+                if (u.isNotEmpty()) lastUsername = u
+                if (res.optBoolean("nameFound")) {
+                    waitTick(450L)
+                    val verified = evalJsJson(
+                        """
+                        (function() {
+                          var val = $nameQuoted;
+                          var queryDeep = function(sel) {
+                            var out = [];
+                            var visit = function(root) {
+                              if (!root || typeof root.querySelectorAll !== 'function') return;
+                              try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) { return; }
+                              var all = root.querySelectorAll('*');
+                              for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                            };
+                            visit(document);
+                            return out;
+                          };
+                          var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])');
+                          var matched = inputs.some(function(i) { return String(i.value || '').trim() === val.trim(); });
+                          return JSON.stringify({ matched: matched });
+                        })();
+                        """.trimIndent()
+                    )
+                    if (verified?.optBoolean("matched") == true) {
+                        return lastUsername.ifBlank { "meta_user" }
+                    }
+                }
+            }
+            if (attempt < 4) waitTick(450L)
+        }
+        throw IllegalStateException("Could not fill Name (Optional) field on Meta AI details page")
     }
 
     private suspend fun fillOtpCode(code: String) {
@@ -1017,11 +1192,12 @@ class WebViewAutomationEngine(
             AutomationStep.OPEN_META -> {
                 wipeSessionAndCookies()
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
-                navigateAndWait("https://www.meta.ai/", 1500L)
+                navigateAndWait("https://www.meta.ai/", 1800L)
                 val ready = waitForElement(
                     listOf("Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]", "Sign up"),
                     POLL_ELEMENT_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
+                waitTick(500L)
                 onLog("Loaded meta.ai ($ready ready).", false)
             }
 
@@ -1035,23 +1211,56 @@ class WebViewAutomationEngine(
                     "input[name=\"email\"]"
                 )
                 if (waitForElement(nextTargets, 400L) != null) return
-                val clickRes = clickElement(
-                    listOf(
-                        "a[href*=\"auth.meta.com\"]",
-                        "button[aria-label*=\"Log in\" i]",
-                        "Log in",
-                        "Login",
-                        "Sign in"
+
+                var opened = false
+                for (tapAttempt in 1..3) {
+                    checkNotStopped()
+                    // Dismiss cookie consent dialog if present so it doesn't swallow the first Log in tap
+                    val cookieBtn = waitForElement(
+                        listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
+                        300L
                     )
-                )
-                val href = clickRes.optString("href")
-                onLog("Clicked Login (${clickRes.optString("text")}).", false)
-                waitTick(1400L)
-                if (waitForElement(nextTargets, 2500L) == null && href.contains("auth.meta.com")) {
-                    navigateAndWait(href, 1200L)
+                    if (cookieBtn != null) {
+                        runCatching { clickElement(listOf(cookieBtn), 1200L) }
+                        waitTick(500L)
+                    }
+
+                    val clickRes = clickElement(
+                        listOf(
+                            "a[href*=\"auth.meta.com\"]",
+                            "button[aria-label*=\"Log in\" i]",
+                            "Log in",
+                            "Login",
+                            "Sign in"
+                        )
+                    )
+                    val href = clickRes.optString("href")
+                    onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt].", false)
+                    waitTick(1400L)
+
+                    if (waitForElement(nextTargets, 2200L) != null) {
+                        opened = true
+                        break
+                    }
+                    val curUrl = getWebViewUrl()
+                    if (href.contains("auth.meta.com") && !curUrl.contains("auth.meta.com", ignoreCase = true)) {
+                        navigateAndWait(href, 1400L)
+                        if (waitForElement(nextTargets, 3000L) != null) {
+                            opened = true
+                            break
+                        }
+                    }
+                    if (curUrl.contains("auth.meta.com", ignoreCase = true)) {
+                        if (waitForElement(nextTargets, 5000L) != null) {
+                            opened = true
+                            break
+                        }
+                    }
                 }
-                waitForElement(nextTargets, POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("Auth login screen did not open")
+                if (!opened) {
+                    waitForElement(nextTargets, POLL_ELEMENT_MS)
+                        ?: throw IllegalStateException("Auth login screen did not open")
+                }
             }
 
             AutomationStep.CLICK_MOBILE_OPTION -> {
@@ -1142,17 +1351,50 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.FILL_USERNAME -> {
+                val alreadyConfirmed = waitForElement(
+                    listOf("Confirm Your account", "Confirm your account", "Confirmation"),
+                    400L
+                ) != null && waitForElement(listOf("Edit your Meta AI details", "Name (Optional)"), 250L) == null
+                if (alreadyConfirmed) return
+
+                waitForElement(
+                    listOf("Edit your Meta AI details", "Name (Optional)", "Username", "input"),
+                    POLL_ELEMENT_MS
+                ) ?: throw IllegalStateException("Edit your Meta AI details form did not appear")
+                waitTick(400L)
+
                 val randomName = "${FIRST_NAMES.random()} ${LAST_NAMES.random()}"
                 ctx.displayName = randomName
                 ctx.username = fillDetailsNameAndReadUsername(randomName)
-                onLog("Profile ready: ${ctx.username} ($randomName)", false)
+                onLog("Profile ready: ${ctx.username} (Name: $randomName)", false)
             }
 
             AutomationStep.CLICK_CONTINUE_META3 -> {
                 val confirmTargets = listOf("Confirm Your account", "Confirm your account", "Confirmation", "Check your email")
                 if (waitForElement(confirmTargets, 500L) != null) return
-                clickElement(listOf("Confirm", "Continue", "Next", "Finish", "Create account", "button[type=\"submit\"]"))
+
+                if (isDetailsNameInputEmpty()) {
+                    val fallbackName = ctx.displayName.ifBlank { "${FIRST_NAMES.random()} ${LAST_NAMES.random()}" }
+                    ctx.displayName = fallbackName
+                    ctx.username = fillDetailsNameAndReadUsername(fallbackName)
+                    onLog("Filled Name (Optional) before Continue: $fallbackName", false)
+                    waitTick(400L)
+                }
+
+                clickElement(listOf("Continue", "Confirm", "Next", "Finish", "Create account", "button[type=\"submit\"]"))
                 waitTick(1500L)
+                if (waitForElement(confirmTargets, 5000L) == null &&
+                    waitForElement(listOf("Edit your Meta AI details", "Name (Optional)"), 400L) != null
+                ) {
+                    if (isDetailsNameInputEmpty()) {
+                        val fallbackName = ctx.displayName.ifBlank { "${FIRST_NAMES.random()} ${LAST_NAMES.random()}" }
+                        ctx.displayName = fallbackName
+                        ctx.username = fillDetailsNameAndReadUsername(fallbackName)
+                        waitTick(350L)
+                    }
+                    clickElement(listOf("Continue", "Confirm", "Next", "Finish", "Create account", "button[type=\"submit\"]"))
+                    waitTick(1500L)
+                }
                 waitForElement(confirmTargets, LONG_POLL_MS)
                     ?: throw IllegalStateException("Timed out waiting for Confirm Your account")
             }
