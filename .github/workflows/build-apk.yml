@@ -1,0 +1,57 @@
+name: Build AutoTask APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Restore debug keystore for Firebase Sign-In SHA-1
+        run: tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoTask-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk AutoTask-debug.apk
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk AutoTask-debug.apk --clobber
+          else
+            gh release create latest-apk AutoTask-debug.apk \
+              --title "AutoTask APK (Latest)" \
+              --notes "Automated debug APK signed with Firebase SHA-1."
+          fi
