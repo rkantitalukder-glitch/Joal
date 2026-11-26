@@ -3,7 +3,9 @@ package com.example.automation
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -570,6 +572,7 @@ class WebViewAutomationEngine(
                   var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [aria-haspopup], input[type="button"], input[type="submit"], input[type="radio"], input[type="checkbox"], [tabindex="0"]';
                   var interactive = queryDeep(interactiveQuery).filter(function(n) { return isVisible(n) && isEnabled(n); });
                   var el = null;
+                  // Pass 1: exact selector or exact interactive label across all targets
                   for (var i = 0; i < targetList.length && !el; i++) {
                     var target = targetList[i];
                     if (!target) continue;
@@ -580,14 +583,33 @@ class WebViewAutomationEngine(
                     var needle = String(target).replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!needle) continue;
                     var exactHits = interactive.filter(function(n) { return getLabel(n) === needle; });
-                    var incHits = interactive.filter(function(n) { return getLabel(n).includes(needle); });
-                    el = pickSmallest(exactHits) || pickSmallest(incHits);
-                    if (!el) {
-                      var fb = queryDeep('span, div, label, p').filter(isVisible);
-                      var fbExact = fb.filter(function(n) { return getLabel(n) === needle; });
-                      var fbInc = fb.filter(function(n) { return getLabel(n).includes(needle); });
-                      var hit = pickSmallest(fbExact) || pickSmallest(fbInc);
-                      if (hit) el = hit.closest(interactiveQuery) || hit;
+                    if (exactHits.length > 0) { el = pickSmallest(exactHits); break; }
+                  }
+                  // Pass 2: interactive substring match across all targets
+                  for (var j = 0; j < targetList.length && !el; j++) {
+                    var t2 = targetList[j];
+                    if (!t2) continue;
+                    var n2 = String(t2).replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (!n2) continue;
+                    var incHits = interactive.filter(function(n) { return getLabel(n).includes(n2); });
+                    if (incHits.length > 0) { el = pickSmallest(incHits); break; }
+                  }
+                  // Pass 3: non-interactive text nodes only if their closest ancestor is genuinely interactive
+                  for (var k = 0; k < targetList.length && !el; k++) {
+                    var t3 = targetList[k];
+                    if (!t3) continue;
+                    var n3 = String(t3).replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (!n3) continue;
+                    var fb = queryDeep('span, div, label, p').filter(isVisible);
+                    var fbExact = fb.filter(function(n) { return getLabel(n) === n3; });
+                    var fbInc = fb.filter(function(n) { return getLabel(n).includes(n3); });
+                    var hit = pickSmallest(fbExact) || pickSmallest(fbInc);
+                    if (hit) {
+                      var ancestor = hit.closest('a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="radio"]');
+                      if (ancestor && isVisible(ancestor) && isEnabled(ancestor)) {
+                        el = ancestor;
+                        break;
+                      }
                     }
                   }
                   if (!el) return JSON.stringify({ ok: false, error: 'Element not found: ' + targetList.join(' | ') });
@@ -1103,6 +1125,23 @@ class WebViewAutomationEngine(
             if (attempt < 4) waitTick(450L)
         }
         throw IllegalStateException("Could not fill Name (Optional) field on Meta AI details page")
+    }
+
+    private suspend fun tapWebViewAtCssPoint(cx: Double, cy: Double, innerW: Double, innerH: Double) {
+        val wv = webView ?: return
+        if (innerW <= 0.0 || innerH <= 0.0) return
+        withContext(Dispatchers.Main) {
+            if (wv.width <= 0 || wv.height <= 0) return@withContext
+            val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(1f, (wv.width - 1).toFloat())
+            val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(1f, (wv.height - 1).toFloat())
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+            val up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+            wv.dispatchTouchEvent(down)
+            wv.dispatchTouchEvent(up)
+            down.recycle()
+            up.recycle()
+        }
     }
 
     private suspend fun typeDigitsViaKeyEvents(digits: String) {
@@ -2287,7 +2326,8 @@ class WebViewAutomationEngine(
 
             AutomationStep.CONFIRM_DELETE_EMAIL -> {
                 if (ctx.email.isBlank()) return
-                val deadline = System.currentTimeMillis() + 28_000L
+                val deadline = System.currentTimeMillis() + 30_000L
+                var jsClickCount = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(listOf("Email address deleted", "Email deleted", "Your email address has been deleted"), 300L) != null) {
@@ -2309,10 +2349,118 @@ class WebViewAutomationEngine(
                         waitTick(900L)
                         continue
                     }
-                    val delBtn = waitForElement(listOf("Delete email", "Delete", "Remove", "Confirm"), 300L)
-                    if (delBtn != null) {
-                        runCatching { clickElement(listOf(delBtn, "Delete"), 2000L) }
-                        waitTick(900L)
+                    val deleteInfo = evalJsJson(
+                        """
+                        (function() {
+                          var queryDeep = function(sel) {
+                            var out = [];
+                            var visit = function(root) {
+                              if (!root || typeof root.querySelectorAll !== 'function') return;
+                              try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                              var all = root.querySelectorAll('*');
+                              for (var i = 0; i < all.length; i++) {
+                                if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                                if (all[i] && all[i].tagName === 'IFRAME') {
+                                  try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                                }
+                              }
+                            };
+                            visit(document);
+                            return out;
+                          };
+                          var isVisible = function(n) {
+                            if (!n) return false;
+                            var cur = n;
+                            while (cur && cur.nodeType === 1) {
+                              var st = window.getComputedStyle(cur);
+                              if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                              cur = cur.parentElement;
+                            }
+                            var r = n.getBoundingClientRect();
+                            return r.width >= 20 && r.height >= 16;
+                          };
+                          var isEnabled = function(n) {
+                            return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && !(n.closest && n.closest('[aria-disabled="true"]'));
+                          };
+                          var getLabel = function(n) {
+                            return (n.innerText || n.textContent || n.value || n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                          };
+                          var isOnTop = function(n) {
+                            var r = n.getBoundingClientRect();
+                            var cx = r.left + r.width / 2;
+                            var cy = r.top + r.height / 2;
+                            if (cx <= 0 || cy <= 0 || cx >= window.innerWidth || cy >= window.innerHeight) return false;
+                            var doc = n.ownerDocument || document;
+                            var topEl = doc.elementFromPoint(cx, cy);
+                            if (!topEl) return true;
+                            return n === topEl || n.contains(topEl) || topEl.contains(n);
+                          };
+
+                          var primaryBtns = queryDeep('button, [role="button"], input[type="submit"], input[type="button"], a[role="button"], [tabindex="0"]')
+                            .filter(function(b) { return isVisible(b) && isEnabled(b); });
+
+                          var targets = ['delete', 'delete email', 'delete email address', 'remove', 'confirm'];
+                          var hit = null;
+
+                          for (var i = 0; i < targets.length && !hit; i++) {
+                            var topExact = primaryBtns.filter(function(b) { return getLabel(b) === targets[i] && isOnTop(b); });
+                            if (topExact.length > 0) { hit = topExact[topExact.length - 1]; break; }
+                          }
+                          if (!hit) {
+                            var textHits = queryDeep('span, div, p, a, button').filter(function(n) {
+                              return isVisible(n) && getLabel(n) === 'delete';
+                            });
+                            for (var j = textHits.length - 1; j >= 0 && !hit; j--) {
+                              var t = textHits[j];
+                              var cand = (t.closest && t.closest('button, [role="button"], a, [tabindex="0"], input[type="submit"]')) || t;
+                              if (cand && isVisible(cand) && isEnabled(cand)) {
+                                if (cand.scrollIntoView) cand.scrollIntoView({ block: 'center', behavior: 'instant' });
+                                if (isOnTop(cand)) hit = cand;
+                              }
+                            }
+                          }
+                          if (!hit) {
+                            var fuzzy = primaryBtns.filter(function(b) {
+                              var l = getLabel(b);
+                              return (l.includes('delete') || l.includes('remove')) && !l.includes('cancel') && !l.includes('?') && isOnTop(b);
+                            });
+                            if (fuzzy.length > 0) hit = fuzzy[fuzzy.length - 1];
+                          }
+                          if (!hit) return JSON.stringify({ ok: false });
+
+                          if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', behavior: 'instant' });
+                          hit.focus();
+                          var r = hit.getBoundingClientRect();
+                          var cx = r.left + r.width / 2;
+                          var cy = r.top + r.height / 2;
+                          var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                          try { hit.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                          hit.dispatchEvent(new MouseEvent('mousedown', opts));
+                          try { hit.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                          hit.dispatchEvent(new MouseEvent('mouseup', opts));
+                          hit.click();
+                          return JSON.stringify({
+                            ok: true,
+                            label: getLabel(hit),
+                            cx: cx,
+                            cy: cy,
+                            iw: window.innerWidth,
+                            ih: window.innerHeight
+                          });
+                        })();
+                        """.trimIndent()
+                    )
+                    if (deleteInfo?.optBoolean("ok") == true) {
+                        jsClickCount++
+                        val cx = deleteInfo.optDouble("cx", -1.0)
+                        val cy = deleteInfo.optDouble("cy", -1.0)
+                        val iw = deleteInfo.optDouble("iw", 0.0)
+                        val ih = deleteInfo.optDouble("ih", 0.0)
+                        if (jsClickCount >= 2 && cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            onLog("Tapping Delete button natively...", false)
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                        }
+                        waitTick(1100L)
                         continue
                     }
                     val closeBtn = waitForElement(listOf("Close", "Done"), 250L)
