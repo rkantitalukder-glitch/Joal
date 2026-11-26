@@ -40,6 +40,18 @@ jobs:
       - name: Restore debug keystore for Firebase Sign-In SHA-1
         run: tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
 
+      - name: Restore google-services.json from GitHub Secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
