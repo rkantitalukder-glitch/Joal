@@ -3,6 +3,7 @@ package com.example.automation
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
+import android.view.KeyEvent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -1090,6 +1091,37 @@ class WebViewAutomationEngine(
         throw IllegalStateException("Could not fill Name (Optional) field on Meta AI details page")
     }
 
+    private suspend fun typeDigitsViaKeyEvents(digits: String) {
+        val wv = webView ?: return
+        withContext(Dispatchers.Main) {
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.requestFocus()
+        }
+        delay(140)
+        for (ch in digits) {
+            checkNotStopped()
+            val keyCode = when (ch) {
+                '0' -> KeyEvent.KEYCODE_0
+                '1' -> KeyEvent.KEYCODE_1
+                '2' -> KeyEvent.KEYCODE_2
+                '3' -> KeyEvent.KEYCODE_3
+                '4' -> KeyEvent.KEYCODE_4
+                '5' -> KeyEvent.KEYCODE_5
+                '6' -> KeyEvent.KEYCODE_6
+                '7' -> KeyEvent.KEYCODE_7
+                '8' -> KeyEvent.KEYCODE_8
+                '9' -> KeyEvent.KEYCODE_9
+                else -> continue
+            }
+            withContext(Dispatchers.Main) {
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            }
+            delay(90)
+        }
+    }
+
     private suspend fun fillOtpCode(code: String) {
         val codeQuoted = JSONObject.quote(code)
         repeat(3) { attempt ->
@@ -1104,54 +1136,215 @@ class WebViewAutomationEngine(
                       if (!root || typeof root.querySelectorAll !== 'function') return;
                       try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
                       var all = root.querySelectorAll('*');
-                      for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                      for (var i = 0; i < all.length; i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
                     };
                     visit(document);
                     return out;
                   };
-                  var isVisible = function(n) {
+                  var isRendered = function(n) {
                     if (!n) return false;
                     var cur = n;
                     while (cur && cur.nodeType === 1) {
                       var st = window.getComputedStyle(cur);
-                      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                      if (st.display === 'none' || st.visibility === 'hidden') return false;
                       cur = cur.parentElement;
                     }
-                    var r = n.getBoundingClientRect();
-                    return r.width > 8 && r.height > 8;
+                    return true;
                   };
                   var setVal = function(el, val) {
+                    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
                     el.focus();
                     try { el.click(); } catch(e) {}
-                    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                    var setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
                     try { if (el._valueTracker && el._valueTracker.setValue) el._valueTracker.setValue('__reset__'); } catch(e) {}
+                    try {
+                      el.dispatchEvent(new win.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+                    } catch(e) {}
                     if (setter) setter.call(el, val); else el.value = val;
                     try {
-                      el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+                      el.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
                     } catch(e) {
-                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                      el.dispatchEvent(new win.Event('input', { bubbles: true }));
                     }
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.dispatchEvent(new win.Event('change', { bubbles: true }));
                   };
-                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])')
-                    .filter(function(el) { return isVisible(el) && !el.disabled && !el.readOnly; });
-                  var singleChar = inputs.filter(function(el) { return el.maxLength === 1 || el.getAttribute('maxlength') === '1'; });
-                  if (singleChar.length >= otp.length) {
-                    for (var i = 0; i < otp.length; i++) setVal(singleChar[i], otp[i]);
-                    var joined = singleChar.slice(0, otp.length).map(function(e) { return e.value || ''; }).join('');
-                    return JSON.stringify({ ok: joined === otp });
+
+                  var allInputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])')
+                    .filter(function(el) { return isRendered(el) && !el.disabled && !el.readOnly; });
+
+                  var singleChar = allInputs.filter(function(el) { return el.maxLength === 1 || el.getAttribute('maxlength') === '1'; });
+                  var otpNamed = allInputs.filter(function(el) {
+                    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                    var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                    var meta = ((el.name || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                    return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 6 || meta.includes('code') || meta.includes('otp');
+                  });
+
+                  var targetBoxes = singleChar.length >= otp.length
+                    ? singleChar
+                    : (allInputs.length >= otp.length ? allInputs : null);
+
+                  if (targetBoxes && targetBoxes.length >= otp.length) {
+                    for (var i = 0; i < otp.length; i++) setVal(targetBoxes[i], otp[i]);
+                    var joined = targetBoxes.slice(0, otp.length).map(function(e) { return e.value || ''; }).join('');
+                    return JSON.stringify({ ok: joined === otp, count: targetBoxes.length, mode: 'multi' });
                   }
-                  if (inputs.length > 0) {
-                    setVal(inputs[0], otp);
-                    return JSON.stringify({ ok: String(inputs[0].value || '').trim() === otp });
+
+                  var single = otpNamed[0] || allInputs[0];
+                  if (single) {
+                    single.focus();
+                    try { single.click(); } catch(e) {}
+                    try {
+                      var dt = new DataTransfer();
+                      dt.setData('text/plain', otp);
+                      single.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+                    } catch(e) {}
+                    if (String(single.value || '').trim() !== otp) {
+                      setVal(single, otp);
+                    }
+                    return JSON.stringify({ ok: String(single.value || '').trim() === otp, count: allInputs.length, mode: 'single' });
                   }
-                  return JSON.stringify({ ok: false });
+                  return JSON.stringify({ ok: false, count: 0, mode: 'none' });
                 })();
                 """.trimIndent()
             )
+            waitTick(450L)
+            val confirmEnabled = evalJsJson(
+                """
+                (function() {
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < all.length; i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
+                    };
+                    visit(document);
+                    return out;
+                  };
+                  var btns = queryDeep('button, [role="button"], input[type="submit"]');
+                  var c = btns.find(function(b) {
+                    var t = (b.innerText || b.textContent || b.value || '').trim().toLowerCase();
+                    return t === 'confirm' || t === 'verify' || t === 'continue';
+                  });
+                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])');
+                  var digits = inputs.map(function(i) { return (i.value || '').trim(); }).join('');
+                  var enabled = c ? (!c.disabled && c.getAttribute('aria-disabled') !== 'true') : false;
+                  return JSON.stringify({ digitsOk: digits.includes($codeQuoted), enabled: enabled });
+                })();
+                """.trimIndent()
+            )
+            if (res?.optBoolean("ok") == true &&
+                confirmEnabled?.optBoolean("digitsOk") == true &&
+                confirmEnabled.optBoolean("enabled")
+            ) {
+                return
+            }
+
+            // Native Android KeyEvent typing fallback: focus the first OTP box/input and send real key events
+            evalJs(
+                """
+                (function() {
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < all.length; i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
+                    };
+                    visit(document);
+                    return out;
+                  };
+                  var isRendered = function(n) {
+                    if (!n) return false;
+                    var cur = n;
+                    while (cur && cur.nodeType === 1) {
+                      var st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden') return false;
+                      cur = cur.parentElement;
+                    }
+                    return true;
+                  };
+                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])')
+                    .filter(function(el) { return isRendered(el) && !el.disabled && !el.readOnly; });
+                  for (var i = 0; i < inputs.length; i++) {
+                    try {
+                      var win = (inputs[i].ownerDocument && inputs[i].ownerDocument.defaultView) || window;
+                      var setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+                      if (setter) setter.call(inputs[i], ''); else inputs[i].value = '';
+                      inputs[i].dispatchEvent(new win.Event('input', { bubbles: true }));
+                    } catch(e) {}
+                  }
+                  var target = inputs.find(function(el) {
+                    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                    var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                    return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 1 || el.maxLength === 6;
+                  }) || inputs[0];
+                  if (target) {
+                    if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    target.focus();
+                    try { target.click(); } catch(e) {}
+                  }
+                  return true;
+                })();
+                """.trimIndent()
+            )
+            typeDigitsViaKeyEvents(code)
             waitTick(500L)
-            if (res?.optBoolean("ok") == true) return
-            if (attempt < 2) waitTick(350L)
+
+            val afterKeys = evalJsJson(
+                """
+                (function() {
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < all.length; i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
+                    };
+                    visit(document);
+                    return out;
+                  };
+                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])');
+                  var digits = inputs.map(function(i) { return (i.value || '').trim(); }).join('');
+                  var btns = queryDeep('button, [role="button"], input[type="submit"]');
+                  var c = btns.find(function(b) {
+                    var t = (b.innerText || b.textContent || b.value || '').trim().toLowerCase();
+                    return t === 'confirm' || t === 'verify' || t === 'continue';
+                  });
+                  var enabled = c ? (!c.disabled && c.getAttribute('aria-disabled') !== 'true') : false;
+                  return JSON.stringify({ digitsOk: digits.includes($codeQuoted), enabled: enabled });
+                })();
+                """.trimIndent()
+            )
+            if (afterKeys?.optBoolean("digitsOk") == true || afterKeys?.optBoolean("enabled") == true) {
+                return
+            }
+            if (attempt < 2) waitTick(400L)
         }
     }
 
@@ -1697,16 +1890,26 @@ class WebViewAutomationEngine(
                 onLog("OTP received: $code", false)
                 fillOtpCode(code)
                 try {
-                    clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 2000L)
+                    clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 2500L)
                 } catch (_: Throwable) {}
                 val deadline = System.currentTimeMillis() + 30_000L
+                var lastOtpRefillAt = System.currentTimeMillis()
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (isMuseWaitlistReached()) return
                     if (waitForElement(MUSE_OTP_ONLY_TARGETS, 250L) != null) {
-                        runCatching {
-                            clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1200L)
+                        val clicked = runCatching {
+                            clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1000L)
+                        }.isSuccess
+                        if (!clicked && System.currentTimeMillis() - lastOtpRefillAt > 5000L) {
+                            fillOtpCode(code)
+                            lastOtpRefillAt = System.currentTimeMillis()
+                            runCatching {
+                                clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1500L)
+                            }
                         }
+                    } else if (waitForElement(listOf("Continue as"), 250L) != null) {
+                        runCatching { clickElement(listOf("Continue as", "Continue"), 1500L) }
                     }
                     delay(500L)
                 }
@@ -1786,8 +1989,16 @@ class WebViewAutomationEngine(
                         waitTick(1000L)
                         continue
                     }
-                    runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2000L) }
-                    waitTick(1000L)
+                    val continueClicked = runCatching {
+                        clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1500L)
+                    }.isSuccess
+                    if (!continueClicked) {
+                        val sms = waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp", "SMS"), 300L)
+                        if (sms != null) {
+                            runCatching { clickElement(listOf(sms), 1200L) }
+                        }
+                    }
+                    waitTick(900L)
                 }
                 throw IllegalStateException("2FA phone screen did not load")
             }
@@ -1930,7 +2141,8 @@ class WebViewAutomationEngine(
 
             AutomationStep.RELOGIN_AFTER_DELETE -> {
                 if (ctx.email.isBlank() && !ctx.emailDeleted) return
-                val deadline = System.currentTimeMillis() + 30_000L
+                val startMs = System.currentTimeMillis()
+                val deadline = startMs + 30_000L
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     val url = getWebViewUrl()
@@ -1948,6 +2160,13 @@ class WebViewAutomationEngine(
                         runCatching { clickElement(listOf("Enter password instead"), 2000L) }
                         waitTick(600L)
                         continue
+                    }
+                    if (System.currentTimeMillis() - startMs > 3000L &&
+                        url.contains("accountscenter.meta.com", ignoreCase = true) &&
+                        waitForElement(listOf("Add new contact", "Contact information", "Accounts Center"), 250L) != null
+                    ) {
+                        ctx.email = ""
+                        return
                     }
                     delay(450L)
                 }
