@@ -550,34 +550,48 @@ class WebViewAutomationEngine(
                     return r && r.width >= 2 && r.height >= 2;
                   };
                   var isEnabled = function(node) {
-                    return !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+                    return !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !(node.closest && node.closest('[aria-disabled="true"]'));
                   };
                   var getLabel = function(node) {
                     return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
                       .replace(/\s+/g, ' ').trim().toLowerCase();
                   };
-                  var interactiveQuery = 'a, button, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [aria-haspopup], input[type="button"], input[type="submit"], [tabindex="0"]';
+                  var pickSmallest = function(list) {
+                    if (!list || list.length === 0) return null;
+                    return list.slice().sort(function(a, b) {
+                      var la = getLabel(a).length;
+                      var lb = getLabel(b).length;
+                      if (la !== lb) return la - lb;
+                      var ra = a.getBoundingClientRect();
+                      var rb = b.getBoundingClientRect();
+                      return (ra.width * ra.height) - (rb.width * rb.height);
+                    })[0];
+                  };
+                  var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [aria-haspopup], input[type="button"], input[type="submit"], input[type="radio"], input[type="checkbox"], [tabindex="0"]';
                   var interactive = queryDeep(interactiveQuery).filter(function(n) { return isVisible(n) && isEnabled(n); });
                   var el = null;
                   for (var i = 0; i < targetList.length && !el; i++) {
                     var target = targetList[i];
                     if (!target) continue;
                     try {
-                      var bySel = queryDeep(target).find(function(n) { return isVisible(n) && isEnabled(n); });
-                      if (bySel) { el = bySel; break; }
+                      var bySel = queryDeep(target).filter(function(n) { return isVisible(n) && isEnabled(n); });
+                      if (bySel.length > 0) { el = pickSmallest(bySel); break; }
                     } catch(e) {}
                     var needle = String(target).replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!needle) continue;
-                    el = interactive.find(function(n) { return getLabel(n) === needle; })
-                      || interactive.find(function(n) { return getLabel(n).includes(needle); });
+                    var exactHits = interactive.filter(function(n) { return getLabel(n) === needle; });
+                    var incHits = interactive.filter(function(n) { return getLabel(n).includes(needle); });
+                    el = pickSmallest(exactHits) || pickSmallest(incHits);
                     if (!el) {
                       var fb = queryDeep('span, div, label, p').filter(isVisible);
-                      var hit = fb.find(function(n) { return getLabel(n) === needle; }) || fb.find(function(n) { return getLabel(n).includes(needle); });
+                      var fbExact = fb.filter(function(n) { return getLabel(n) === needle; });
+                      var fbInc = fb.filter(function(n) { return getLabel(n).includes(needle); });
+                      var hit = pickSmallest(fbExact) || pickSmallest(fbInc);
                       if (hit) el = hit.closest(interactiveQuery) || hit;
                     }
                   }
                   if (!el) return JSON.stringify({ ok: false, error: 'Element not found: ' + targetList.join(' | ') });
-                  var clickable = el.closest(interactiveQuery) || el;
+                  var clickable = el.closest('a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="radio"]') || el;
                   if (clickable.tagName === 'A' && clickable.getAttribute('target') === '_blank') {
                     clickable.setAttribute('target', '_self');
                   }
@@ -1348,6 +1362,156 @@ class WebViewAutomationEngine(
         }
     }
 
+    private suspend fun isSms2FaSelected(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                };
+                visit(document);
+                return out;
+              };
+              var getSingleRowText = function(radio) {
+                var lbl = radio.closest && radio.closest('label');
+                if (lbl && lbl.querySelectorAll('input[type="radio"], [role="radio"]').length === 1) {
+                  return (lbl.innerText || lbl.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                var cur = radio;
+                var best = radio;
+                for (var d = 0; d < 5 && cur && cur.parentElement; d++) {
+                  var p = cur.parentElement;
+                  var cnt = p.querySelectorAll('input[type="radio"], [role="radio"]').length;
+                  if (cnt === 1) {
+                    best = p;
+                    cur = p;
+                  } else {
+                    break;
+                  }
+                }
+                return ((best.innerText || best.textContent || '') + ' ' + (radio.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+              };
+              var radios = queryDeep('input[type="radio"], [role="radio"]');
+              var smsRadio = radios.find(function(r) {
+                var t = getSingleRowText(r);
+                return (t.includes('text message') || t.includes('sms') || t.includes('whatsapp')) && !t.includes('authentication app');
+              });
+              if (!smsRadio) return JSON.stringify({ selected: false });
+              var isChecked = smsRadio.checked === true || smsRadio.getAttribute('aria-checked') === 'true';
+              return JSON.stringify({ selected: isChecked });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("selected") == true
+    }
+
+    private suspend fun selectSms2FaOption(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                };
+                visit(document);
+                return out;
+              };
+              var isRendered = function(n) {
+                if (!n) return false;
+                var cur = n;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden') return false;
+                  cur = cur.parentElement;
+                }
+                return true;
+              };
+              var isVisibleBox = function(n) {
+                if (!isRendered(n)) return false;
+                var st = window.getComputedStyle(n);
+                if (st.opacity === '0') return false;
+                var r = n.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+              };
+              var getRow = function(radio) {
+                var lbl = radio.closest && radio.closest('label');
+                if (lbl && lbl.querySelectorAll('input[type="radio"], [role="radio"]').length === 1) {
+                  return lbl;
+                }
+                var cur = radio;
+                var best = radio;
+                for (var d = 0; d < 5 && cur && cur.parentElement; d++) {
+                  var p = cur.parentElement;
+                  var cnt = p.querySelectorAll('input[type="radio"], [role="radio"]').length;
+                  if (cnt === 1) {
+                    best = p;
+                    cur = p;
+                  } else {
+                    break;
+                  }
+                }
+                return best;
+              };
+              var fireClick = function(el) {
+                if (!el) return;
+                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                var r = el.getBoundingClientRect();
+                var cx = r.left + r.width / 2;
+                var cy = r.top + r.height / 2;
+                var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch(e) {}
+                el.dispatchEvent(new MouseEvent('mousedown', opts));
+                try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch(e) {}
+                el.dispatchEvent(new MouseEvent('mouseup', opts));
+                el.click();
+              };
+
+              var radios = queryDeep('input[type="radio"], [role="radio"]').filter(isRendered);
+              var targetRadio = radios.find(function(r) {
+                var row = getRow(r);
+                var t = ((row.innerText || row.textContent || '') + ' ' + (r.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+                return (t.includes('text message') || t.includes('sms') || t.includes('whatsapp')) && !t.includes('authentication app');
+              });
+
+              if (targetRadio) {
+                var row = getRow(targetRadio);
+                fireClick(row);
+                if (targetRadio.checked !== true && targetRadio.getAttribute('aria-checked') !== 'true') {
+                  fireClick(targetRadio);
+                }
+                var selected = targetRadio.checked === true || targetRadio.getAttribute('aria-checked') === 'true' || row.getAttribute('aria-checked') === 'true';
+                return JSON.stringify({ clicked: true, selected: selected });
+              }
+
+              // Fallback if rendered without explicit radio role
+              var nodes = queryDeep('label, [role="button"], span, div').filter(isVisibleBox);
+              var matches = nodes.filter(function(n) {
+                var t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return (t.includes('text message (sms)') || t.includes('sms or whatsapp')) && !t.includes('authentication app');
+              }).sort(function(a, b) {
+                return (a.innerText || '').length - (b.innerText || '').length;
+              });
+              if (matches.length > 0) {
+                var target = matches[0].closest('label, [role="radio"], [role="button"]') || matches[0];
+                fireClick(target);
+                return JSON.stringify({ clicked: true, selected: true });
+              }
+              return JSON.stringify({ clicked: false, selected: false });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("clicked") == true
+    }
+
     private suspend fun ensureCountryCodeSelectedIfPresent(country: Country2Fa): Boolean {
         val dial = country.dialCode
         val searchTerm = country.searchTerm
@@ -1970,35 +2134,58 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_SMS_WHATSAPP -> {
-                val matched = waitForElement(
-                    listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp", "SMS"),
-                    POLL_ELEMENT_MS
-                ) ?: throw IllegalStateException("SMS / WhatsApp option not found")
-                clickElement(listOf(matched))
-                waitTick(450L)
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                var selected = false
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (isSms2FaSelected()) {
+                        selected = true
+                        break
+                    }
+                    if (selectSms2FaOption()) {
+                        waitTick(400L)
+                        if (isSms2FaSelected()) {
+                            selected = true
+                            break
+                        }
+                    }
+                    waitTick(350L)
+                }
+                if (!selected) {
+                    throw IllegalStateException("Could not select Text message (SMS) or WhatsApp option")
+                }
+                onLog("Selected 2FA method: Text message (SMS) / WhatsApp.", false)
             }
 
             AutomationStep.CLICK_CONTINUE_2FA -> {
                 val phoneTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add a phone number")
+                val authAppTargets = listOf("Scan this QR code", "Copy key", "Set up via third-party app", "Instructions for setup")
                 val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(phoneTargets, 350L) != null) return
+                    if (waitForElement(authAppTargets, 250L) != null) {
+                        onLog("Detected Authenticator App screen; going back to select SMS/WhatsApp...", false)
+                        runCatching { clickElement(listOf("Back", "[aria-label*=\"Back\" i]"), 1500L) }
+                            .onFailure { navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 1500L) }
+                        waitTick(800L)
+                        selectSms2FaOption()
+                        waitTick(450L)
+                        continue
+                    }
                     if (waitForElement(listOf("input[type=\"password\"]"), 250L) != null && fillPasswordFieldIfVisible()) {
                         runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2000L) }
                         waitTick(1000L)
                         continue
                     }
-                    val continueClicked = runCatching {
-                        clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1500L)
-                    }.isSuccess
-                    if (!continueClicked) {
-                        val sms = waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp", "SMS"), 300L)
-                        if (sms != null) {
-                            runCatching { clickElement(listOf(sms), 1200L) }
-                        }
+                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 250L) != null &&
+                        !isSms2FaSelected()
+                    ) {
+                        selectSms2FaOption()
+                        waitTick(450L)
                     }
-                    waitTick(900L)
+                    runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1800L) }
+                    waitTick(1000L)
                 }
                 throw IllegalStateException("2FA phone screen did not load")
             }
