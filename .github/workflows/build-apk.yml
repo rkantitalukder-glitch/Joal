@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Configure Android SDK & Accept Licenses
         shell: bash
@@ -38,7 +38,17 @@ jobs:
           fi
 
       - name: Restore debug keystore for Firebase Sign-In SHA-1
-        run: tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+        run: |
+          python3 -c '
+          import base64, pathlib
+          txt = pathlib.Path("debug.keystore.base64").read_text(encoding="utf-8", errors="ignore").strip()
+          raw = base64.b64decode("".join(txt.split()))
+          if raw.startswith(b"MII"):
+              raw = base64.b64decode(raw)
+          pathlib.Path("debug.keystore").write_bytes(raw)
+          print("Restored debug.keystore bytes:", len(raw), "head:", raw[:8].hex())
+          '
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Restore google-services.json from GitHub Secret
         env:
