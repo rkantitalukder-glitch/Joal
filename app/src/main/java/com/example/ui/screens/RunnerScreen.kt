@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.Color as AndroidColor
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -85,21 +87,16 @@ fun RunnerScreen(
     onWipeSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val webView = remember(context) {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-    }
+    var mountedWebView by remember { mutableStateOf<WebView?>(null) }
 
-    DisposableEffect(webView) {
-        onAttachWebView(webView)
+    DisposableEffect(Unit) {
         onDispose {
-            onDetachWebView(webView)
-            webView.destroy()
+            mountedWebView?.let { wv ->
+                onDetachWebView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
+            mountedWebView = null
         }
     }
 
@@ -318,10 +315,50 @@ fun RunnerScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clipToBounds()
+                .background(MaterialTheme.colorScheme.background)
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(14.dp)
+                )
         ) {
             AndroidView(
-                factory = { webView },
-                modifier = Modifier.fillMaxSize()
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        clipChildren = true
+                        clipToPadding = true
+                        clipToOutline = true
+                        setBackgroundColor(AndroidColor.parseColor("#070D1A"))
+                        val wv = WebView(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                        addView(wv)
+                        mountedWebView = wv
+                        onAttachWebView(wv)
+                    }
+                },
+                onRelease = { container ->
+                    val wv = (0 until container.childCount)
+                        .map { container.getChildAt(it) }
+                        .filterIsInstance<WebView>()
+                        .firstOrNull()
+                    if (wv != null) {
+                        onDetachWebView(wv)
+                        container.removeAllViews()
+                        wv.stopLoading()
+                        wv.destroy()
+                    }
+                    mountedWebView = null
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
             )
         }
 

@@ -1,6 +1,8 @@
 package com.example.automation
 
 import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -152,11 +154,49 @@ class WebViewAutomationEngine(
             "isn't available in your country",
             "Muse isn't available in your country"
         )
+
+        private const val STANDBY_HTML = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width,initial-scale=1">
+              <style>
+                html, body {
+                  margin: 0; padding: 0; height: 100%; width: 100%;
+                  background: #070d1a; color: #94a3b8;
+                  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+                  display: flex; align-items: center; justify-content: center;
+                }
+                .card {
+                  text-align: center; padding: 20px 24px;
+                  border: 1px solid #1e293b; border-radius: 14px;
+                  background: #0f172a; max-width: 280px;
+                }
+                .dot {
+                  width: 10px; height: 10px; border-radius: 50%;
+                  background: #10b981; display: inline-block; margin-right: 8px;
+                }
+                .title { color: #f8fafc; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+                .sub { font-size: 12px; line-height: 1.4; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="title"><span class="dot"></span>Browser Ready</div>
+                <div class="sub">Enter password, select 2FA country, and tap Start to begin Meta AI automation.</div>
+              </div>
+            </body>
+            </html>
+        """
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun attachWebView(wv: WebView, onUrlChanged: (String) -> Unit = {}) {
         webView = wv
+        wv.setBackgroundColor(Color.parseColor("#070D1A"))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            wv.isForceDarkAllowed = false
+        }
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -166,6 +206,9 @@ class WebViewAutomationEngine(
             loadWithOverviewMode = true
             useWideViewPort = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                isAlgorithmicDarkeningAllowed = false
+            }
             userAgentString =
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         }
@@ -185,18 +228,23 @@ class WebViewAutomationEngine(
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 isPageLoading = true
                 if (!url.isNullOrBlank()) {
-                    currentLoadedUrl = url
-                    onUrlChanged(url)
+                    val displayUrl = if (url.startsWith("https://localhost/")) "about:blank" else url
+                    currentLoadedUrl = displayUrl
+                    onUrlChanged(displayUrl)
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 isPageLoading = false
                 if (!url.isNullOrBlank()) {
-                    currentLoadedUrl = url
-                    onUrlChanged(url)
+                    val displayUrl = if (url.startsWith("https://localhost/")) "about:blank" else url
+                    currentLoadedUrl = displayUrl
+                    onUrlChanged(displayUrl)
                 }
             }
+        }
+        if (wv.url.isNullOrBlank() || wv.url == "about:blank") {
+            wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
         }
     }
 
@@ -298,7 +346,7 @@ class WebViewAutomationEngine(
             )
         } catch (_: Throwable) {}
         withContext(Dispatchers.Main) {
-            webView?.loadUrl("about:blank")
+            webView?.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
         }
         delay(180)
         log("Cleared WebView cookies, WebStorage, cache, and DOM storage.")
