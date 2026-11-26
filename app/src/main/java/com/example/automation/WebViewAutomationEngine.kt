@@ -101,16 +101,16 @@ class WebViewAutomationEngine(
             "input[name*=\"contact\" i]",
             "input[autocomplete=\"email\"]",
             "input[autocomplete=\"username\"]",
-            "input[type=\"text\"]:not([autocomplete=\"one-time-code\"]):not([maxlength=\"1\"]):not([maxlength=\"6\"]):not([inputmode=\"numeric\"])"
+            "input[type=\"text\"]:not([autocomplete=\"one-time-code\"]):not([maxlength=\"1\"]):not([maxlength=\"6\"]):not([inputmode=\"numeric\"])",
+            "input:not([type]):not([autocomplete=\"one-time-code\"]):not([maxlength=\"1\"]):not([maxlength=\"6\"]):not([inputmode=\"numeric\"])"
         )
 
-        private val CODE_SCREEN_TARGETS = listOf(
+        private val MUSE_OTP_ONLY_TARGETS = listOf(
             "Enter your code to sign up",
             "Enter your code",
             "Enter confirmation code",
             "Enter the confirmation code",
             "Enter the 6-digit code",
-            "Check your email",
             "We sent a code",
             "Security code",
             "input[autocomplete=\"one-time-code\"]",
@@ -120,6 +120,10 @@ class WebViewAutomationEngine(
             "input[aria-label*=\"code\" i]",
             "input[placeholder*=\"code\" i]",
             "input[name*=\"otp\" i]"
+        )
+
+        private val CODE_SCREEN_TARGETS = MUSE_OTP_ONLY_TARGETS + listOf(
+            "Check your email"
         )
 
         private val PASSWORD_SELECTORS = listOf(
@@ -355,12 +359,16 @@ class WebViewAutomationEngine(
     private suspend fun navigateAndWait(url: String, settleMs: Long = 1500L): String {
         checkNotStopped()
         val wv = webView ?: throw IllegalStateException("WebView is not mounted")
+        val parsed = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val targetHost = parsed?.host?.lowercase().orEmpty().removePrefix("www.")
+        val targetPathSeg = parsed?.path?.trim('/')?.substringAfterLast('/')?.lowercase().orEmpty()
+        val startMs = System.currentTimeMillis()
         withContext(Dispatchers.Main) {
             isPageLoading = true
             wv.loadUrl(url)
         }
-        val deadline = System.currentTimeMillis() + 15_000L
-        val targetHost = runCatching { android.net.Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+        delay(350)
+        val deadline = System.currentTimeMillis() + 18_000L
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
             val readyInfo = evalJsJson(
@@ -383,8 +391,12 @@ class WebViewAutomationEngine(
                 val ready = readyInfo.optBoolean("ready", false)
                 val hasContent = readyInfo.optBoolean("hasContent", false)
                 val currentUrl = readyInfo.optString("url", "")
-                val hostMatched = targetHost.isBlank() || !isStandby || currentUrl.contains(targetHost)
-                if (!isStandby && hostMatched && ready && hasContent) {
+                val hostMatched = targetHost.isBlank() || currentUrl.contains(targetHost)
+                val elapsed = System.currentTimeMillis() - startMs
+                val pathMatched = targetPathSeg.isBlank() ||
+                    currentUrl.contains(targetPathSeg) ||
+                    (elapsed > 5500L && !isPageLoading)
+                if (!isStandby && hostMatched && pathMatched && ready && hasContent) {
                     break
                 }
             }
@@ -601,35 +613,84 @@ class WebViewAutomationEngine(
         throw IllegalStateException(lastError)
     }
 
+    private suspend fun getInputValueBySelectors(selectors: List<String>): String? {
+        val selArray = JSONArray(selectors).toString()
+        return evalJsString(
+            """
+            (function() {
+              var selList = $selArray;
+              var queryDeep = function(s) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(s))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) {
+                    if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
+                  }
+                };
+                visit(document);
+                return out;
+              };
+              var isVisible = function(n) {
+                if (!n) return false;
+                var cur = n;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  cur = cur.parentElement;
+                }
+                var r = n.getBoundingClientRect();
+                return r.width > 12 && r.height > 8;
+              };
+              for (var i = 0; i < selList.length; i++) {
+                var hits = queryDeep(selList[i]).filter(function(n) { return isVisible(n) && !n.disabled; });
+                if (hits.length > 0) return String(hits[0].value || '');
+              }
+              return null;
+            })();
+            """.trimIndent()
+        )
+    }
+
     private suspend fun fillInput(
         selectors: List<String>,
         value: String,
         matchDigitsOnly: Boolean = false
     ) {
-        val selStr = JSONObject.quote(selectors.joinToString(", "))
+        val selArray = JSONArray(selectors).toString()
         val valQuoted = JSONObject.quote(value)
         val targetDigits = value.filter { it.isDigit() }
 
-        repeat(4) { attempt ->
+        repeat(5) { attempt ->
             checkNotStopped()
             val res = evalJsJson(
                 """
                 (function() {
-                  var sel = $selStr;
+                  var selList = $selArray;
                   var val = $valQuoted;
                   var queryDeep = function(s) {
                     var out = [];
                     var visit = function(root) {
                       if (!root || typeof root.querySelectorAll !== 'function') return;
-                      try { out.push.apply(out, Array.from(root.querySelectorAll(s))); } catch(e) { return; }
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(s))); } catch(e) {}
                       var all = root.querySelectorAll('*');
-                      for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                      for (var i = 0; i < all.length; i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
                     };
                     visit(document);
                     return out;
                   };
                   var isVisible = function(n) {
                     if (!n) return false;
+                    if (n.closest && n.closest('[aria-hidden="true"], [inert]')) return false;
                     var cur = n;
                     while (cur && cur.nodeType === 1) {
                       var st = window.getComputedStyle(cur);
@@ -637,37 +698,70 @@ class WebViewAutomationEngine(
                       cur = cur.parentElement;
                     }
                     var r = n.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0;
+                    return r.width > 12 && r.height > 8;
                   };
-                  var candidates = queryDeep(sel);
-                  var el = candidates.find(function(n) { return isVisible(n) && !n.disabled && !n.readOnly; })
-                        || candidates.find(function(n) { return isVisible(n) && !n.disabled; })
-                        || candidates[0];
+                  var getMeta = function(i) {
+                    var parts = [
+                      i.name || '', i.id || '', i.placeholder || '',
+                      i.getAttribute('aria-label') || '', i.getAttribute('autocomplete') || ''
+                    ];
+                    var labelledBy = i.getAttribute('aria-labelledby');
+                    if (labelledBy) {
+                      labelledBy.split(/\s+/).forEach(function(lid) {
+                        var le = document.getElementById(lid);
+                        if (le) parts.push(le.innerText || le.textContent || '');
+                      });
+                    }
+                    var p = i.parentElement;
+                    for (var depth = 0; depth < 3 && p; depth++) {
+                      var nested = p.querySelectorAll ? p.querySelectorAll('input').length : 99;
+                      if (nested <= 1) parts.push(p.innerText || p.textContent || '');
+                      p = p.parentElement;
+                    }
+                    return parts.join(' ').replace(/\s+/g, ' ').toLowerCase();
+                  };
+
+                  var el = null;
+                  for (var sIdx = 0; sIdx < selList.length && !el; sIdx++) {
+                    var candidates = queryDeep(selList[sIdx]);
+                    el = candidates.find(function(n) { return isVisible(n) && !n.disabled && !n.readOnly; })
+                      || candidates.find(function(n) { return isVisible(n) && !n.disabled; });
+                  }
+                  if (!el) {
+                    var allEditable = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])')
+                      .filter(function(n) { return isVisible(n) && !n.disabled && !n.readOnly; });
+                    el = allEditable.find(function(n) {
+                      var m = getMeta(n);
+                      return m.includes('email') || m.includes('mobile') || m.includes('phone') || m.includes('number') || m.includes('contact');
+                    }) || (allEditable.length === 1 ? allEditable[0] : null);
+                  }
                   if (!el) return JSON.stringify({ ok: false, error: 'Input not found' });
+
                   if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
                   el.focus();
                   if (el.click) try { el.click(); } catch(e) {}
-                  var proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                  var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                  var proto = el instanceof win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
                   var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
                   var resetTracker = function(n) { try { if (n._valueTracker && n._valueTracker.setValue) n._valueTracker.setValue('__reset__'); } catch(e) {} };
                   resetTracker(el);
                   if (setter) setter.call(el, val); else el.value = val;
                   try {
-                    el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+                    el.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
                   } catch(e) {
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new win.Event('input', { bubbles: true }));
                   }
-                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  el.dispatchEvent(new win.Event('change', { bubbles: true }));
                   return JSON.stringify({ ok: true, value: String(el.value || '') });
                 })();
                 """.trimIndent()
             )
             waitTick(450L)
-            val currentVal = res?.optString("value", "") ?: ""
-            val retained = currentVal.trim() == value.trim() ||
-                (matchDigitsOnly && targetDigits.length >= 6 && currentVal.filter { it.isDigit() }.endsWith(targetDigits))
+            val liveVal = getInputValueBySelectors(selectors) ?: res?.optString("value", "").orEmpty()
+            val retained = liveVal.trim() == value.trim() ||
+                (matchDigitsOnly && targetDigits.length >= 6 && liveVal.filter { it.isDigit() }.endsWith(targetDigits))
             if (retained) return
-            if (attempt < 3) waitTick(300L)
+            if (attempt < 4) waitTick(350L)
         }
         throw IllegalStateException("Input did not retain filled value")
     }
@@ -998,31 +1092,132 @@ class WebViewAutomationEngine(
 
     private suspend fun fillOtpCode(code: String) {
         val codeQuoted = JSONObject.quote(code)
-        evalJs(
+        repeat(3) { attempt ->
+            checkNotStopped()
+            val res = evalJsJson(
+                """
+                (function() {
+                  var otp = $codeQuoted;
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    };
+                    visit(document);
+                    return out;
+                  };
+                  var isVisible = function(n) {
+                    if (!n) return false;
+                    var cur = n;
+                    while (cur && cur.nodeType === 1) {
+                      var st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                      cur = cur.parentElement;
+                    }
+                    var r = n.getBoundingClientRect();
+                    return r.width > 8 && r.height > 8;
+                  };
+                  var setVal = function(el, val) {
+                    el.focus();
+                    try { el.click(); } catch(e) {}
+                    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                    try { if (el._valueTracker && el._valueTracker.setValue) el._valueTracker.setValue('__reset__'); } catch(e) {}
+                    if (setter) setter.call(el, val); else el.value = val;
+                    try {
+                      el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+                    } catch(e) {
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                  };
+                  var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])')
+                    .filter(function(el) { return isVisible(el) && !el.disabled && !el.readOnly; });
+                  var singleChar = inputs.filter(function(el) { return el.maxLength === 1 || el.getAttribute('maxlength') === '1'; });
+                  if (singleChar.length >= otp.length) {
+                    for (var i = 0; i < otp.length; i++) setVal(singleChar[i], otp[i]);
+                    var joined = singleChar.slice(0, otp.length).map(function(e) { return e.value || ''; }).join('');
+                    return JSON.stringify({ ok: joined === otp });
+                  }
+                  if (inputs.length > 0) {
+                    setVal(inputs[0], otp);
+                    return JSON.stringify({ ok: String(inputs[0].value || '').trim() === otp });
+                  }
+                  return JSON.stringify({ ok: false });
+                })();
+                """.trimIndent()
+            )
+            waitTick(500L)
+            if (res?.optBoolean("ok") == true) return
+            if (attempt < 2) waitTick(350L)
+        }
+    }
+
+    private suspend fun ensureCountryCodeSelectedIfPresent(country: Country2Fa): Boolean {
+        val dial = country.dialCode
+        val searchTerm = country.searchTerm
+        val code = country.code
+        val state = evalJsJson(
             """
             (function() {
-              var otp = $codeQuoted;
-              var setVal = function(el, val) {
-                el.focus();
-                var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-                try { if (el._valueTracker && el._valueTracker.setValue) el._valueTracker.setValue('__reset__'); } catch(e) {}
-                if (setter) setter.call(el, val); else el.value = val;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-              };
-              var inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"])'))
-                .filter(function(el) { return !el.disabled && !el.readOnly; });
-              var singleChar = inputs.filter(function(el) { return el.maxLength === 1 || el.getAttribute('maxlength') === '1'; });
-              if (singleChar.length >= otp.length) {
-                for (var i = 0; i < otp.length; i++) setVal(singleChar[i], otp[i]);
-                return true;
+              var dial = ${JSONObject.quote(dial.lowercase())};
+              var code = ${JSONObject.quote(code.lowercase())};
+              var searchTerm = ${JSONObject.quote(searchTerm.lowercase())};
+              var btns = Array.from(document.querySelectorAll('button, [role="button"], [role="combobox"], select, [aria-haspopup]'));
+              var picker = btns.find(function(b) {
+                var r = b.getBoundingClientRect();
+                if (r.width <= 12 || r.height <= 8) return false;
+                var txt = ((b.innerText || b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+                return /\+\d{1,3}/.test(txt) || txt.toLowerCase().includes('country');
+              });
+              if (!picker) return JSON.stringify({ hasPicker: false, alreadyMatched: false });
+              var pTxt = ((picker.innerText || picker.textContent || '') + ' ' + (picker.getAttribute('aria-label') || '')).toLowerCase();
+              var matched = pTxt.includes(searchTerm) || (pTxt.includes(dial) && (dial !== '+1' || pTxt.includes(code) || pTxt.includes(searchTerm)));
+              if (!matched) {
+                if (picker.scrollIntoView) picker.scrollIntoView({ block: 'center', behavior: 'instant' });
+                picker.click();
               }
-              if (inputs.length > 0) setVal(inputs[0], otp);
-              return true;
+              return JSON.stringify({ hasPicker: true, alreadyMatched: matched });
+            })();
+            """.trimIndent()
+        ) ?: return false
+
+        if (!state.optBoolean("hasPicker")) return false
+        if (state.optBoolean("alreadyMatched")) return true
+
+        waitTick(600L)
+        // Type in country search box if present
+        runCatching {
+            val searchExists = waitForElement(listOf("input[type=\"search\"]", "input[placeholder*=\"Search\" i]", "input[aria-label*=\"Search\" i]"), 800L)
+            if (searchExists != null) {
+                fillInput(listOf("input[type=\"search\"]", "input[placeholder*=\"Search\" i]", "input[aria-label*=\"Search\" i]"), searchTerm)
+                waitTick(450L)
+            }
+        }
+        val picked = evalJsJson(
+            """
+            (function() {
+              var term = ${JSONObject.quote(searchTerm.lowercase())};
+              var dial = ${JSONObject.quote(dial.lowercase())};
+              var items = Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], [role="radio"], [role="button"], li, div, span'));
+              var hit = items.find(function(el) {
+                var r = el.getBoundingClientRect();
+                if (r.width <= 16 || r.height <= 10 || r.height > 120) return false;
+                var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return t.includes(term) && (t.includes(dial) || t.length < 45);
+              });
+              if (!hit) return JSON.stringify({ ok: false });
+              var target = hit.closest('[role="option"], [role="menuitem"], [role="radio"], [role="button"], li') || hit;
+              if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'instant' });
+              target.click();
+              return JSON.stringify({ ok: true });
             })();
             """.trimIndent()
         )
         waitTick(500L)
+        return picked?.optBoolean("ok") == true
     }
 
     private suspend fun isMuseWaitlistReached(): Boolean {
@@ -1408,26 +1603,84 @@ class WebViewAutomationEngine(
             AutomationStep.OPEN_MUSE -> {
                 onLog("Opening https://muse.ai/#weblink ...", false)
                 navigateAndWait("https://muse.ai/#weblink", 1800L)
+                waitForElement(
+                    listOf("Mobile number or email", "Log in or create an account", "Continue", "Log in", "Get started") +
+                        EMAIL_INPUT_SELECTORS + MUSE_OTP_ONLY_TARGETS + MUSE_WAITLIST_TARGETS,
+                    POLL_ELEMENT_MS
+                )
             }
 
             AutomationStep.FILL_MUSE_EMAIL -> {
-                if (waitForElement(CODE_SCREEN_TARGETS, 700L) != null) return
-                val ready = waitForElement(listOf("Mobile number or email", "Continue") + EMAIL_INPUT_SELECTORS, POLL_ELEMENT_MS)
-                if (ready == null) {
-                    clickElement(listOf("Use mobile number or email address", "Continue with email", "Log in", "Get started"))
-                    waitTick(500L)
+                if (!getWebViewUrl().contains("muse.ai", ignoreCase = true)) {
+                    navigateAndWait("https://muse.ai/#weblink", 1800L)
                 }
-                fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
-                onLog("Filled Muse email: ${ctx.email}", false)
+                if (isMuseWaitlistReached()) return
+
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                var filled = false
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (isMuseWaitlistReached()) return
+
+                    val existingInputVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS)
+                    if (existingInputVal != null) {
+                        if (existingInputVal.trim() != ctx.email.trim()) {
+                            fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+                        }
+                        onLog("Filled Muse email: ${ctx.email}", false)
+                        filled = true
+                        break
+                    }
+                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 250L) != null) {
+                        return
+                    }
+                    val openBtn = waitForElement(
+                        listOf("Use mobile number or email address", "Continue with email", "Log in", "Get started"),
+                        250L
+                    )
+                    if (openBtn != null) {
+                        runCatching { clickElement(listOf(openBtn), 1500L) }
+                        waitTick(700L)
+                        continue
+                    }
+                    waitTick(300L)
+                }
+                if (!filled) {
+                    throw IllegalStateException("Muse email input not found on muse.ai")
+                }
             }
 
             AutomationStep.CLICK_CONTINUE_MUSE -> {
                 ctx.preMuseMailIds = tempMailClient.getInboxMailIds(ctx.email, ctx.token) { isStopped }.toSet()
-                if (waitForElement(CODE_SCREEN_TARGETS, 600L) != null) return
-                clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"))
-                waitTick(1400L)
-                waitForElement(CODE_SCREEN_TARGETS, MAIL_POLL_MS)
-                    ?: throw IllegalStateException("Timed out waiting for Muse code screen")
+                if (isMuseWaitlistReached()) return
+
+                val deadline = System.currentTimeMillis() + MAIL_POLL_MS
+                var lastSubmitAt = 0L
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (isMuseWaitlistReached()) return
+
+                    val emailBoxVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS)
+                    if (emailBoxVal == null && waitForElement(CODE_SCREEN_TARGETS, 250L) != null) {
+                        return
+                    }
+                    if (emailBoxVal != null && emailBoxVal.trim() != ctx.email.trim()) {
+                        fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+                        waitTick(400L)
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastSubmitAt >= 2800L) {
+                        runCatching {
+                            clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2500L)
+                        }
+                        lastSubmitAt = System.currentTimeMillis()
+                        waitTick(1400L)
+                        continue
+                    }
+                    waitTick(350L)
+                }
+                throw IllegalStateException("Timed out waiting for Muse code screen")
             }
 
             AutomationStep.FILL_MUSE_CODE -> {
@@ -1450,6 +1703,11 @@ class WebViewAutomationEngine(
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (isMuseWaitlistReached()) return
+                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 250L) != null) {
+                        runCatching {
+                            clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1200L)
+                        }
+                    }
                     delay(500L)
                 }
             }
@@ -1470,22 +1728,42 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_GET_STARTED -> {
-                val smsVisible = waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS"), 1000L)
-                if (smsVisible != null) return
-                val matched = waitForElement(
-                    listOf("Get started", "Set up two-factor authentication", "Two-factor authentication", "div[role=\"button\"]", "button"),
-                    POLL_ELEMENT_MS
-                ) ?: throw IllegalStateException("Get started button not found on 2FA")
-                clickElement(listOf(matched, "Get started", "Continue"))
-                waitTick(600L)
-                val post = waitForElement(
-                    listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS", "Get started"),
-                    POLL_ELEMENT_MS
-                )
-                if (post == "Get started") {
-                    clickElement(listOf("Get started"))
-                    waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS"), POLL_ELEMENT_MS)
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS"), 350L) != null) {
+                        return
+                    }
+                    if (waitForElement(listOf("input[type=\"password\"]", "Enter your password", "Re-enter your password"), 250L) != null) {
+                        if (fillPasswordFieldIfVisible()) {
+                            runCatching { clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 2000L) }
+                            waitTick(1200L)
+                            continue
+                        }
+                    }
+                    val startBtn = waitForElement(
+                        listOf("Get started", "Set up two-factor authentication", "Two-factor authentication"),
+                        300L
+                    )
+                    if (startBtn != null) {
+                        runCatching { clickElement(listOf(startBtn, "Get started", "Continue"), 2000L) }
+                        waitTick(900L)
+                        continue
+                    }
+                    val accountCardTargets = listOfNotNull(
+                        ctx.username.takeIf { it.isNotBlank() },
+                        ctx.displayName.takeIf { it.isNotBlank() },
+                        "Meta account"
+                    )
+                    val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 250L) else null
+                    if (card != null) {
+                        runCatching { clickElement(listOf(card), 1500L) }
+                        waitTick(900L)
+                        continue
+                    }
+                    waitTick(350L)
                 }
+                throw IllegalStateException("Get started button not found on 2FA")
             }
 
             AutomationStep.CLICK_SMS_WHATSAPP -> {
@@ -1499,26 +1777,39 @@ class WebViewAutomationEngine(
 
             AutomationStep.CLICK_CONTINUE_2FA -> {
                 val phoneTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add a phone number")
-                if (waitForElement(phoneTargets, 600L) != null) return
-                clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"))
-                waitTick(600L)
-                waitForElement(phoneTargets, POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("2FA phone screen did not load")
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(phoneTargets, 350L) != null) return
+                    if (waitForElement(listOf("input[type=\"password\"]"), 250L) != null && fillPasswordFieldIfVisible()) {
+                        runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2000L) }
+                        waitTick(1000L)
+                        continue
+                    }
+                    runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2000L) }
+                    waitTick(1000L)
+                }
+                throw IllegalStateException("2FA phone screen did not load")
             }
 
             AutomationStep.FILL_PHONE_2FA -> {
                 val national = ctx.phone2faNational.ifBlank { ctx.country.generatePhone() }
-                val phoneToFill = if (ctx.country == Country2Fa.BD) national else "${ctx.country.dialCode}$national"
+                val countryPicked = ensureCountryCodeSelectedIfPresent(ctx.country)
+                val phoneToFill = if (ctx.country == Country2Fa.BD || countryPicked) {
+                    national
+                } else {
+                    "${ctx.country.dialCode}$national"
+                }
                 ctx.phone2faNational = national
-                ctx.phone2fa = phoneToFill
-                onLog("Generated 2FA phone (${ctx.country.code}): $phoneToFill", false)
+                ctx.phone2fa = if (ctx.country == Country2Fa.BD) national else "${ctx.country.dialCode}$national"
+                onLog("Generated 2FA phone (${ctx.country.code}): ${ctx.phone2fa}", false)
                 fillInput(
-                    listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "input[type=\"text\"]"),
+                    listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "input[type=\"text\"]", "input:not([type])"),
                     phoneToFill,
-                    matchDigitsOnly = ctx.country != Country2Fa.BD
+                    matchDigitsOnly = true
                 )
                 clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"))
-                waitTick(800L)
+                waitTick(900L)
             }
 
             AutomationStep.CLICK_NEXT_2FA -> {
@@ -1534,11 +1825,19 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_ADD_CONTACT -> {
-                if (waitForElement(listOf("Add mobile number", "Add a mobile number", "Add phone number"), 800L) != null) return
-                val matched = waitForElement(listOf("Add new contact", "Add a new contact", "Add contact"), POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("Add new contact not found")
-                clickElement(listOf(matched))
-                waitTick(600L)
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(listOf("Add mobile number", "Add a mobile number", "Add phone number"), 350L) != null) return
+                    val matched = waitForElement(listOf("Add new contact", "Add a new contact", "Add contact"), 400L)
+                    if (matched != null) {
+                        clickElement(listOf(matched))
+                        waitTick(700L)
+                        continue
+                    }
+                    waitTick(300L)
+                }
+                throw IllegalStateException("Add new contact not found")
             }
 
             AutomationStep.CLICK_ADD_MOBILE -> {
@@ -1549,11 +1848,16 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.FILL_PHONE_CONTACT -> {
-                val phone = if (ctx.country == Country2Fa.BD) ctx.phone2fa else "${ctx.country.dialCode}${ctx.phone2faNational}"
+                val countryPicked = ensureCountryCodeSelectedIfPresent(ctx.country)
+                val phone = if (ctx.country == Country2Fa.BD || countryPicked) {
+                    ctx.phone2faNational.ifBlank { ctx.phone2fa }
+                } else {
+                    "${ctx.country.dialCode}${ctx.phone2faNational}"
+                }
                 fillInput(
-                    listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "input[type=\"text\"]"),
+                    listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "input[type=\"text\"]", "input:not([type])"),
                     phone,
-                    matchDigitsOnly = ctx.country != Country2Fa.BD
+                    matchDigitsOnly = true
                 )
                 clickElement(listOf("Next", "Continue", "Save", "button[type=\"submit\"]"))
                 waitTick(2500L)
@@ -1562,8 +1866,10 @@ class WebViewAutomationEngine(
             AutomationStep.CLICK_EMAIL_CONTACT -> {
                 if (ctx.email.isBlank()) return
                 val url = getWebViewUrl()
-                if (!url.contains("contact_points", ignoreCase = true)) {
-                    navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 1500L)
+                if (!url.contains("contact_points", ignoreCase = true) ||
+                    waitForElement(listOf(ctx.email, ctx.email.lowercase()), 1200L) == null
+                ) {
+                    navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 1800L)
                 }
                 val matched = waitForElement(listOf(ctx.email, ctx.email.lowercase(), "@"), POLL_ELEMENT_MS)
                     ?: throw IllegalStateException("Email entry not found on Contact info")
@@ -1583,26 +1889,37 @@ class WebViewAutomationEngine(
 
             AutomationStep.CONFIRM_DELETE_EMAIL -> {
                 if (ctx.email.isBlank()) return
-                val deadline = System.currentTimeMillis() + 25_000L
-                var enteredPwd = false
-                var clickedDelete = false
+                val deadline = System.currentTimeMillis() + 28_000L
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(listOf("Email address deleted", "Email deleted"), 300L) != null) {
+                    if (waitForElement(listOf("Email address deleted", "Email deleted", "Your email address has been deleted"), 300L) != null) {
                         ctx.emailDeleted = true
                         onLog("Deleted email from Meta account.", false)
                         return
                     }
-                    if (!enteredPwd && waitForElement(listOf("input[type=\"password\"]", "re-enter your password"), 300L) != null) {
+                    if (getWebViewUrl().contains("contact_points", ignoreCase = true) &&
+                        waitForElement(listOf("Add new contact", "Add a new contact"), 250L) != null &&
+                        waitForElement(listOf(ctx.email, ctx.email.lowercase()), 250L) == null
+                    ) {
+                        ctx.emailDeleted = true
+                        onLog("Deleted email from Meta account.", false)
+                        return
+                    }
+                    if (waitForElement(listOf("input[type=\"password\"]", "re-enter your password"), 300L) != null) {
                         fillPasswordFieldIfVisible()
-                        clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 2000L)
-                        enteredPwd = true
-                        waitTick(600L)
+                        runCatching { clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 2000L) }
+                        waitTick(900L)
                         continue
                     }
-                    if (!clickedDelete && waitForElement(listOf("Delete email?", "Delete email address?", "Delete"), 300L) != null) {
-                        clickElement(listOf("Delete"), 2000L)
-                        clickedDelete = true
+                    val delBtn = waitForElement(listOf("Delete email", "Delete", "Remove", "Confirm"), 300L)
+                    if (delBtn != null) {
+                        runCatching { clickElement(listOf(delBtn, "Delete"), 2000L) }
+                        waitTick(900L)
+                        continue
+                    }
+                    val closeBtn = waitForElement(listOf("Close", "Done"), 250L)
+                    if (closeBtn != null) {
+                        runCatching { clickElement(listOf(closeBtn), 1500L) }
                         waitTick(600L)
                         continue
                     }
@@ -1623,12 +1940,12 @@ class WebViewAutomationEngine(
                     }
                     if (waitForElement(listOf("Enter your password", "input[type=\"password\"]"), 300L) != null) {
                         fillPasswordFieldIfVisible()
-                        clickElement(listOf("Log in", "Login", "Continue", "button[type=\"submit\"]"), 2000L)
+                        runCatching { clickElement(listOf("Log in", "Login", "Continue", "button[type=\"submit\"]"), 2000L) }
                         waitTick(1200L)
                         continue
                     }
                     if (waitForElement(listOf("Enter password instead"), 300L) != null) {
-                        clickElement(listOf("Enter password instead"), 2000L)
+                        runCatching { clickElement(listOf("Enter password instead"), 2000L) }
                         waitTick(600L)
                         continue
                     }
