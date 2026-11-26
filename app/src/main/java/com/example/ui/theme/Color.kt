@@ -1,0 +1,36 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val MidnightBg = Color(0xFF070D1A)
+val MidnightSurface = Color(0xFF0F172A)
+val MidnightSurfaceVariant = Color(0xFF18243E)
+val MidnightOutline = Color(0xFF2B3A5C)
+
+val EmeraldPrimary = Color(0xFF10B981)
+val EmeraldOnPrimary = Color(0xFF022C22)
+val EmeraldContainer = Color(0xFF064E3B)
+val EmeraldOnContainer = Color(0xFFA7F3D0)
+
+val AmberSecondary = Color(0xFFF59E0B)
+val AmberOnSecondary = Color(0xFF271700)
+val AmberContainer = Color(0xFF452700)
+val AmberOnContainer = Color(0xFFFDE68A)
+
+val CyanTertiary = Color(0xFF38BDF8)
+val CyanContainer = Color(0xFF0C4A6E)
+
+val CrimsonError = Color(0xFFEF4444)
+val CrimsonContainer = Color(0xFF450A0A)
+val CrimsonOnContainer = Color(0xFFFECACA)
+
+val TextPrimary = Color(0xFFF8FAFC)
+val TextSecondary = Color(0xFF94A3B8)
+
+// Light fallback palette (high-contrast slate + emerald)
+val LightBg = Color(0xFFF8FAFC)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFE2E8F0)
+val LightOutline = Color(0xFFCBD5E1)
+val EmeraldDarkPrimary = Color(0xFF059669)
+val AmberDarkSecondary = Color(0xFFD97706)
