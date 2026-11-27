@@ -1871,7 +1871,7 @@ class WebViewAutomationEngine(
             "barcode/QR code",
             "Scan this QR code",
             "Copy key",
-            "Duo Mobile or Google Authenticator",
+            "We recommend downloading Duo Mobile",
             "Set up via third-party app",
             "Instructions for setup",
             "Connect device",
@@ -1881,6 +1881,7 @@ class WebViewAutomationEngine(
             "Text message (SMS) or WhatsApp",
             "Text message (SMS)",
             "SMS or WhatsApp",
+            "Choose how you want to receive your notification",
             "Get started",
             "input[type=\"tel\"]"
         )
@@ -2853,7 +2854,7 @@ class WebViewAutomationEngine(
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
+                    "We recommend downloading Duo Mobile",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -2915,12 +2916,17 @@ class WebViewAutomationEngine(
                     "Enter your phone number",
                     "Add a phone number"
                 )
+                val smsMethodTargets = listOf(
+                    "Text message (SMS) or WhatsApp",
+                    "Text message (SMS)",
+                    "SMS or WhatsApp"
+                )
                 val qrScreenTargets = listOf(
                     "Scan this barcode/QR code",
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
+                    "We recommend downloading Duo Mobile",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -2934,15 +2940,14 @@ class WebViewAutomationEngine(
                         selected = true
                         break
                     }
-                    if (waitForElement(qrScreenTargets, 160L) != null) {
+                    val onMethodPicker = waitForElement(smsMethodTargets, 150L) != null
+                    if (!onMethodPicker && waitForElement(qrScreenTargets, 160L) != null) {
                         onLog("Detected Authenticator App screen; going back to select SMS / WhatsApp...", false)
                         goBackFromAuthAppQrScreen(onLog)
                         waitTick(300L)
                         continue
                     }
-                    if (waitForElement(listOf("Get started"), 150L) != null &&
-                        waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 140L) == null
-                    ) {
+                    if (!onMethodPicker && waitForElement(listOf("Get started"), 150L) != null) {
                         runCatching { clickElement(listOf("Get started"), 1500L) }
                         waitTick(450L)
                         continue
@@ -2995,12 +3000,17 @@ class WebViewAutomationEngine(
 
             AutomationStep.CLICK_CONTINUE_2FA -> {
                 val phoneTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add a phone number")
+                val smsMethodTargets = listOf(
+                    "Text message (SMS) or WhatsApp",
+                    "Text message (SMS)",
+                    "SMS or WhatsApp"
+                )
                 val authAppTargets = listOf(
                     "Scan this barcode/QR code",
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
+                    "We recommend downloading Duo Mobile",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -3010,7 +3020,8 @@ class WebViewAutomationEngine(
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(phoneTargets, 220L) != null) return
-                    if (waitForElement(authAppTargets, 160L) != null) {
+                    val onMethodPicker = waitForElement(smsMethodTargets, 150L) != null
+                    if (!onMethodPicker && waitForElement(authAppTargets, 160L) != null) {
                         onLog("Detected Authenticator App screen; going back to select SMS/WhatsApp...", false)
                         goBackFromAuthAppQrScreen(onLog)
                         waitTick(300L)
@@ -3021,7 +3032,7 @@ class WebViewAutomationEngine(
                         waitTick(450L)
                         continue
                     }
-                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 160L) != null) {
+                    if (onMethodPicker) {
                         if (!isSms2FaSelected() || isAuthApp2FaSelected()) {
                             val selRes = selectSms2FaOption()
                             waitTick(220L)
