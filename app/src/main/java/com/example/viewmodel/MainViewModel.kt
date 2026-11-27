@@ -363,15 +363,23 @@ class MainViewModel(
         }
     }
 
+    private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    @Synchronized
     private fun appendLog(message: String, isError: Boolean) {
-        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val ts = logTimeFormat.format(Date())
         val entry = AutomationLogEntry(
             id = ++logSequence,
             timestamp = ts,
             message = message,
             isError = isError
         )
-        _logs.value = (_logs.value + entry).takeLast(120)
+        val current = _logs.value
+        _logs.value = if (current.size >= 120) {
+            current.drop(current.size - 119) + entry
+        } else {
+            current + entry
+        }
     }
 
     override fun onCleared() {
