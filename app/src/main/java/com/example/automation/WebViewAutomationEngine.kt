@@ -64,7 +64,8 @@ class WebViewAutomationEngine(
         var twoFactorKey: String = "",
         var twoFactorEnabled: Boolean = false,
         var isStandaloneDobPage: Boolean = false,
-        var passwordHideResets: Int = 0
+        var passwordHideResets: Int = 0,
+        var sessionClean: Boolean = false
     )
 
     private class AccessDeniedResetException(reason: String) : RuntimeException("ACCESS_DENIED_RESET:$reason")
@@ -328,15 +329,18 @@ class WebViewAutomationEngine(
         }
     }
 
-    suspend fun wipeSessionAndCookies(log: (String) -> Unit = {}) {
+    suspend fun wipeSessionAndCookies(
+        skipStandbyReload: Boolean = false,
+        log: (String) -> Unit = {}
+    ) {
         withContext(Dispatchers.Main) {
             val cm = CookieManager.getInstance()
             suspendCancellableCoroutine<Unit> { cont ->
                 cm.removeAllCookies {
-                    cm.flush()
                     if (cont.isActive) cont.resume(Unit)
                 }
             }
+            cm.flush()
             WebStorage.getInstance().deleteAllData()
             webView?.let { wv ->
                 wv.clearCache(true)
@@ -360,14 +364,16 @@ class WebViewAutomationEngine(
                 """.trimIndent()
             )
         } catch (_: Throwable) {}
-        withContext(Dispatchers.Main) {
-            webView?.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+        if (!skipStandbyReload) {
+            withContext(Dispatchers.Main) {
+                webView?.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+            }
+            delay(50)
         }
-        delay(180)
         log("Cleared WebView cookies, WebStorage, cache, and DOM storage.")
     }
 
-    private suspend fun navigateAndWait(url: String, settleMs: Long = 500L): String {
+    private suspend fun navigateAndWait(url: String, settleMs: Long = 220L): String {
         checkNotStopped()
         val wv = webView ?: throw IllegalStateException("WebView is not mounted")
         val parsed = runCatching { android.net.Uri.parse(url) }.getOrNull()
@@ -378,7 +384,7 @@ class WebViewAutomationEngine(
             isPageLoading = true
             wv.loadUrl(url)
         }
-        delay(160)
+        delay(90)
         val deadline = System.currentTimeMillis() + 28_000L
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
@@ -406,12 +412,12 @@ class WebViewAutomationEngine(
                 val elapsed = System.currentTimeMillis() - startMs
                 val pathMatched = targetPathSeg.isBlank() ||
                     currentUrl.contains(targetPathSeg) ||
-                    (elapsed > 3500L && !isPageLoading)
+                    (elapsed > 2800L && !isPageLoading)
                 if (!isStandby && hostMatched && pathMatched && ready && hasContent) {
                     break
                 }
             }
-            delay(180)
+            delay(120)
         }
         waitTick(settleMs)
         return getWebViewUrl()
@@ -536,7 +542,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(180L))
+            waitTick(rem.coerceAtMost(120L))
         }
         return null
     }
@@ -694,7 +700,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(160L))
+            waitTick(rem.coerceAtMost(100L))
         }
         throw IllegalStateException(lastError)
     }
@@ -703,14 +709,14 @@ class WebViewAutomationEngine(
         clickTargets: List<String>,
         nextTargets: List<String>,
         maxClicks: Int = 5,
-        perClickWaitMs: Long = 3500L,
+        perClickWaitMs: Long = 1500L,
         finalPollMs: Long = LONG_POLL_MS
     ) {
-        if (waitForElement(nextTargets, 250L) != null) return
+        if (waitForElement(nextTargets, 180L) != null) return
         for (clickTry in 1..maxClicks) {
             checkNotStopped()
-            if (waitForElement(nextTargets, 220L) != null) return
-            val clicked = runCatching { clickElement(clickTargets, 2200L) }.getOrNull()
+            if (waitForElement(nextTargets, 140L) != null) return
+            val clicked = runCatching { clickElement(clickTargets, 1600L) }.getOrNull()
             if (clicked != null && clickTry >= 3) {
                 val cx = clicked.optDouble("cx", -1.0)
                 val cy = clicked.optDouble("cy", -1.0)
@@ -2092,7 +2098,7 @@ class WebViewAutomationEngine(
                     checkNotStopped()
                     onStepChanged(step)
                     executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
-                    waitTick(110L)
+                    waitTick(50L)
                 }
                 consecutiveRateLimits = 0
             } catch (e: CancellationException) {
@@ -2100,12 +2106,14 @@ class WebViewAutomationEngine(
                 onLog("Automation stopped.", false)
                 return
             } catch (e: PasswordHideResetException) {
+                ctx.sessionClean = true
                 onLog("Password hidden on DOB page; cookies wiped, restarting with fresh TempMail...", false)
-                waitTick(900L)
+                waitTick(400L)
             } catch (e: AccessDeniedResetException) {
                 onLog("Access Denied detected — wiping WebView session and reloading Meta...", true)
-                wipeSessionAndCookies { msg -> onLog(msg, false) }
-                waitTick(600L)
+                wipeSessionAndCookies(skipStandbyReload = true) { msg -> onLog(msg, false) }
+                ctx.sessionClean = true
+                waitTick(300L)
             } catch (e: Throwable) {
                 val msg = e.message ?: "Unexpected automation error"
                 onLog("Failed after 5 attempts [${ctx.country.code}]: $msg — wiping cookies & restarting...", true)
@@ -2116,11 +2124,13 @@ class WebViewAutomationEngine(
                     consecutiveRateLimits++
                     val waitMs = (30_000L * consecutiveRateLimits).coerceAtMost(120_000L)
                     onLog("Rate limit backoff: waiting ${waitMs / 1000}s after wiping cookies...", true)
-                    wipeSessionAndCookies { m -> onLog(m, false) }
+                    wipeSessionAndCookies(skipStandbyReload = true) { m -> onLog(m, false) }
+                    ctx.sessionClean = true
                     waitTick(waitMs)
                 } else {
-                    wipeSessionAndCookies { m -> onLog(m, false) }
-                    waitTick(2000L)
+                    wipeSessionAndCookies(skipStandbyReload = true) { m -> onLog(m, false) }
+                    ctx.sessionClean = true
+                    waitTick(800L)
                 }
             }
         }
@@ -2139,7 +2149,7 @@ class WebViewAutomationEngine(
             checkNotStopped()
             try {
                 if (attempt > 0) {
-                    val backoff = 400L * attempt + Random.nextLong(100L, 300L)
+                    val backoff = 200L * attempt
                     onLog("Retrying ${step.key} (${attempt + 1}/$totalAttempts)...", false)
                     waitTick(backoff)
                 }
@@ -2220,14 +2230,17 @@ class WebViewAutomationEngine(
     ) {
         when (step) {
             AutomationStep.OPEN_META -> {
-                wipeSessionAndCookies()
+                if (!ctx.sessionClean) {
+                    wipeSessionAndCookies(skipStandbyReload = true)
+                }
+                ctx.sessionClean = false
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
-                navigateAndWait("https://www.meta.ai/", 550L)
+                navigateAndWait("https://www.meta.ai/", 220L)
                 val ready = waitForElement(
                     listOf("Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]", "Sign up"),
                     POLL_ELEMENT_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
-                waitTick(180L)
+                waitTick(80L)
                 onLog("Loaded meta.ai ($ready ready).", false)
             }
 
@@ -2240,19 +2253,18 @@ class WebViewAutomationEngine(
                     "input[type=\"email\"]",
                     "input[name=\"email\"]"
                 )
-                if (waitForElement(nextTargets, 250L) != null) return
+                if (waitForElement(nextTargets, 180L) != null) return
 
                 var opened = false
                 for (tapAttempt in 1..5) {
                     checkNotStopped()
-                    // Dismiss cookie consent dialog if present so it doesn't swallow the first Log in tap
                     val cookieBtn = waitForElement(
                         listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
-                        200L
+                        140L
                     )
                     if (cookieBtn != null) {
-                        runCatching { clickElement(listOf(cookieBtn), 1000L) }
-                        waitTick(250L)
+                        runCatching { clickElement(listOf(cookieBtn), 900L) }
+                        waitTick(140L)
                     }
 
                     val clickRes = clickElement(
@@ -2266,22 +2278,22 @@ class WebViewAutomationEngine(
                     )
                     val href = clickRes.optString("href")
                     onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/5].", false)
-                    waitTick(600L)
+                    waitTick(250L)
 
-                    if (waitForElement(nextTargets, 2200L) != null) {
+                    if (waitForElement(nextTargets, 1300L) != null) {
                         opened = true
                         break
                     }
                     val curUrl = getWebViewUrl()
                     if (href.contains("auth.meta.com") && !curUrl.contains("auth.meta.com", ignoreCase = true)) {
-                        navigateAndWait(href, 550L)
-                        if (waitForElement(nextTargets, 2500L) != null) {
+                        navigateAndWait(href, 220L)
+                        if (waitForElement(nextTargets, 1600L) != null) {
                             opened = true
                             break
                         }
                     }
                     if (curUrl.contains("auth.meta.com", ignoreCase = true)) {
-                        if (waitForElement(nextTargets, 4000L) != null) {
+                        if (waitForElement(nextTargets, 2200L) != null) {
                             opened = true
                             break
                         }
@@ -2429,9 +2441,9 @@ class WebViewAutomationEngine(
                         waitTick(150L)
                     }
                     runCatching {
-                        clickElement(listOf("Continue", "Confirm", "Next", "Finish", "Create account", "button[type=\"submit\"]"), 2200L)
+                        clickElement(listOf("Continue", "Confirm", "Next", "Finish", "Create account", "button[type=\"submit\"]"), 1800L)
                     }
-                    if (waitForElement(confirmTargets, 3200L) != null) return
+                    if (waitForElement(confirmTargets, 1600L) != null) return
                 }
                 waitForElement(confirmTargets, LONG_POLL_MS)
                     ?: throw IllegalStateException("Timed out waiting for Confirm Your account")
@@ -2455,7 +2467,7 @@ class WebViewAutomationEngine(
         when (step) {
             AutomationStep.OPEN_MUSE -> {
                 onLog("Opening https://muse.ai/#weblink ...", false)
-                navigateAndWait("https://muse.ai/#weblink", 550L)
+                navigateAndWait("https://muse.ai/#weblink", 240L)
                 waitForElement(
                     listOf("Mobile number or email", "Log in or create an account", "Continue", "Log in", "Get started") +
                         EMAIL_INPUT_SELECTORS + MUSE_OTP_ONLY_TARGETS + MUSE_WAITLIST_TARGETS,
@@ -2465,7 +2477,7 @@ class WebViewAutomationEngine(
 
             AutomationStep.FILL_MUSE_EMAIL -> {
                 if (!getWebViewUrl().contains("muse.ai", ignoreCase = true)) {
-                    navigateAndWait("https://muse.ai/#weblink", 550L)
+                    navigateAndWait("https://muse.ai/#weblink", 240L)
                 }
                 if (isMuseWaitlistReached()) return
 
@@ -2484,19 +2496,19 @@ class WebViewAutomationEngine(
                         filled = true
                         break
                     }
-                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 150L) != null) {
+                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 120L) != null) {
                         return
                     }
                     val openBtn = waitForElement(
                         listOf("Use mobile number or email address", "Continue with email", "Log in", "Get started"),
-                        150L
+                        120L
                     )
                     if (openBtn != null) {
-                        runCatching { clickElement(listOf(openBtn), 1200L) }
-                        waitTick(280L)
+                        runCatching { clickElement(listOf(openBtn), 1100L) }
+                        waitTick(180L)
                         continue
                     }
-                    waitTick(140L)
+                    waitTick(100L)
                 }
                 if (!filled) {
                     throw IllegalStateException("Muse email input not found on muse.ai")
@@ -2514,24 +2526,24 @@ class WebViewAutomationEngine(
                     if (isMuseWaitlistReached()) return
 
                     val emailBoxVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS)
-                    if (emailBoxVal == null && waitForElement(CODE_SCREEN_TARGETS, 150L) != null) {
+                    if (emailBoxVal == null && waitForElement(CODE_SCREEN_TARGETS, 120L) != null) {
                         return
                     }
                     if (emailBoxVal != null && emailBoxVal.trim() != ctx.email.trim()) {
                         fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
-                        waitTick(160L)
+                        waitTick(120L)
                     }
 
                     val now = System.currentTimeMillis()
-                    if (now - lastSubmitAt >= 2000L) {
+                    if (now - lastSubmitAt >= 1100L) {
                         runCatching {
-                            clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1800L)
+                            clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1400L)
                         }
                         lastSubmitAt = System.currentTimeMillis()
-                        waitTick(500L)
+                        waitTick(260L)
                         continue
                     }
-                    waitTick(160L)
+                    waitTick(120L)
                 }
                 throw IllegalStateException("Timed out waiting for Muse code screen")
             }
@@ -2550,28 +2562,28 @@ class WebViewAutomationEngine(
                 onLog("OTP received: $code", false)
                 fillOtpCode(code)
                 try {
-                    clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1800L)
+                    clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1500L)
                 } catch (_: Throwable) {}
                 val deadline = System.currentTimeMillis() + 30_000L
                 var lastOtpRefillAt = System.currentTimeMillis()
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (isMuseWaitlistReached()) return
-                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 150L) != null) {
+                    if (waitForElement(MUSE_OTP_ONLY_TARGETS, 120L) != null) {
                         val clicked = runCatching {
                             clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 800L)
                         }.isSuccess
-                        if (!clicked && System.currentTimeMillis() - lastOtpRefillAt > 4000L) {
+                        if (!clicked && System.currentTimeMillis() - lastOtpRefillAt > 2500L) {
                             fillOtpCode(code)
                             lastOtpRefillAt = System.currentTimeMillis()
                             runCatching {
-                                clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1200L)
+                                clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1100L)
                             }
                         }
-                    } else if (waitForElement(listOf("Continue as"), 150L) != null) {
-                        runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }
+                    } else if (waitForElement(listOf("Continue as"), 120L) != null) {
+                        runCatching { clickElement(listOf("Continue as", "Continue"), 1100L) }
                     }
-                    delay(200L)
+                    delay(140L)
                 }
             }
 
@@ -2597,7 +2609,7 @@ class WebViewAutomationEngine(
         when (step) {
             AutomationStep.OPEN_2FA_URL -> {
                 onLog("Opening Accounts Center 2FA...", false)
-                navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 550L)
+                navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 260L)
             }
 
             AutomationStep.CLICK_GET_STARTED -> {
@@ -2611,7 +2623,6 @@ class WebViewAutomationEngine(
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -2627,31 +2638,31 @@ class WebViewAutomationEngine(
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(smsMethodTargets + phoneTargets, 220L) != null) {
+                    if (waitForElement(smsMethodTargets + phoneTargets, 160L) != null) {
                         return
                     }
-                    if (waitForElement(qrScreenTargets, 160L) != null) {
+                    if (waitForElement(qrScreenTargets, 140L) != null) {
                         onLog("Detected Authenticator QR screen during Get Started; returning to 2FA methods...", false)
                         val backed = runCatching {
-                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L)
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1100L)
                         }.isSuccess
                         if (!backed) {
-                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 300L)
                         }
-                        waitTick(450L)
+                        waitTick(280L)
                         continue
                     }
-                    if (waitForElement(listOf("input[type=\"password\"]", "Enter your password", "Re-enter your password"), 180L) != null) {
+                    if (waitForElement(listOf("input[type=\"password\"]", "Enter your password", "Re-enter your password"), 140L) != null) {
                         if (fillPasswordFieldIfVisible()) {
-                            runCatching { clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1800L) }
-                            waitTick(500L)
+                            runCatching { clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1500L) }
+                            waitTick(280L)
                             continue
                         }
                     }
-                    val startBtn = waitForElement(listOf("Get started"), 180L)
+                    val startBtn = waitForElement(listOf("Get started"), 140L)
                     if (startBtn != null) {
-                        runCatching { clickElement(listOf("Get started"), 1800L) }
-                        waitTick(500L)
+                        runCatching { clickElement(listOf("Get started"), 1500L) }
+                        waitTick(280L)
                         continue
                     }
                     val accountCardTargets = listOfNotNull(
@@ -2659,18 +2670,23 @@ class WebViewAutomationEngine(
                         ctx.displayName.takeIf { it.isNotBlank() },
                         "Meta account"
                     )
-                    val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 180L) else null
+                    val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 140L) else null
                     if (card != null) {
-                        runCatching { clickElement(listOf(card), 1500L) }
-                        waitTick(500L)
+                        runCatching { clickElement(listOf(card), 1200L) }
+                        waitTick(280L)
                         continue
                     }
-                    waitTick(220L)
+                    waitTick(140L)
                 }
                 throw IllegalStateException("Get started button not found on 2FA")
             }
 
             AutomationStep.CLICK_SMS_WHATSAPP -> {
+                val smsMethodTargets = listOf(
+                    "Text message (SMS) or WhatsApp",
+                    "Text message (SMS)",
+                    "SMS or WhatsApp"
+                )
                 val phoneTargets = listOf(
                     "input[type=\"tel\"]",
                     "input[name*=\"phone\" i]",
@@ -2683,7 +2699,6 @@ class WebViewAutomationEngine(
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -2694,26 +2709,25 @@ class WebViewAutomationEngine(
                 var tapTry = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(phoneTargets, 180L) != null) {
+                    if (waitForElement(phoneTargets, 140L) != null) {
                         selected = true
                         break
                     }
-                    if (waitForElement(qrScreenTargets, 160L) != null) {
+                    val onMethodPicker = waitForElement(smsMethodTargets, 140L) != null
+                    if (!onMethodPicker && waitForElement(qrScreenTargets, 140L) != null) {
                         onLog("Detected Authenticator App screen; going back to select SMS / WhatsApp...", false)
                         val backed = runCatching {
-                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L)
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1100L)
                         }.isSuccess
                         if (!backed) {
-                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 300L)
                         }
-                        waitTick(450L)
+                        waitTick(280L)
                         continue
                     }
-                    if (waitForElement(listOf("Get started"), 150L) != null &&
-                        waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 140L) == null
-                    ) {
-                        runCatching { clickElement(listOf("Get started"), 1500L) }
-                        waitTick(450L)
+                    if (!onMethodPicker && waitForElement(listOf("Get started"), 120L) != null) {
+                        runCatching { clickElement(listOf("Get started"), 1300L) }
+                        waitTick(260L)
                         continue
                     }
                     if (isSms2FaSelected() && !isAuthApp2FaSelected()) {
@@ -2723,8 +2737,10 @@ class WebViewAutomationEngine(
                     val res = selectSms2FaOption()
                     if (res?.optBoolean("clicked") == true) {
                         tapTry++
-                        waitTick(220L)
-                        if (waitForElement(phoneTargets, 160L) != null || (isSms2FaSelected() && !isAuthApp2FaSelected())) {
+                        waitTick(120L)
+                        val authSelected = isAuthApp2FaSelected()
+                        val smsSelected = (res.optBoolean("selected") || isSms2FaSelected()) && !authSelected
+                        if (waitForElement(phoneTargets, 120L) != null || smsSelected) {
                             selected = true
                             break
                         }
@@ -2735,15 +2751,15 @@ class WebViewAutomationEngine(
                             val ih = res.optDouble("ih", 0.0)
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
-                                waitTick(250L)
-                                if (waitForElement(phoneTargets, 160L) != null || (isSms2FaSelected() && !isAuthApp2FaSelected())) {
+                                waitTick(140L)
+                                if (waitForElement(phoneTargets, 120L) != null || ((res.optBoolean("selected") || isSms2FaSelected()) && !isAuthApp2FaSelected())) {
                                     selected = true
                                     break
                                 }
                             }
                         }
                     }
-                    waitTick(200L)
+                    waitTick(110L)
                 }
                 if (!selected) {
                     throw IllegalStateException("Could not select Text message (SMS) or WhatsApp option")
@@ -2752,13 +2768,13 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_CONTINUE_2FA -> {
+                val smsMethodTargets = listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp")
                 val phoneTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add a phone number")
                 val authAppTargets = listOf(
                     "Scan this barcode/QR code",
                     "barcode/QR code",
                     "Scan this QR code",
                     "Copy key",
-                    "Duo Mobile or Google Authenticator",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Connect device",
@@ -2767,27 +2783,28 @@ class WebViewAutomationEngine(
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(phoneTargets, 220L) != null) return
-                    if (waitForElement(authAppTargets, 160L) != null) {
+                    if (waitForElement(phoneTargets, 160L) != null) return
+                    val onMethodPicker = waitForElement(smsMethodTargets, 140L) != null
+                    if (!onMethodPicker && waitForElement(authAppTargets, 140L) != null) {
                         onLog("Detected Authenticator App screen; going back to select SMS/WhatsApp...", false)
-                        val backed = runCatching { clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L) }.isSuccess
+                        val backed = runCatching { clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1100L) }.isSuccess
                         if (!backed) {
-                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 300L)
                         }
-                        waitTick(450L)
+                        waitTick(260L)
                         selectSms2FaOption()
-                        waitTick(220L)
+                        waitTick(140L)
                         continue
                     }
-                    if (waitForElement(listOf("input[type=\"password\"]"), 160L) != null && fillPasswordFieldIfVisible()) {
-                        runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1800L) }
-                        waitTick(450L)
+                    if (waitForElement(listOf("input[type=\"password\"]"), 140L) != null && fillPasswordFieldIfVisible()) {
+                        runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1500L) }
+                        waitTick(260L)
                         continue
                     }
-                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 160L) != null) {
+                    if (onMethodPicker) {
                         if (!isSms2FaSelected() || isAuthApp2FaSelected()) {
                             val selRes = selectSms2FaOption()
-                            waitTick(220L)
+                            waitTick(150L)
                             if ((!isSms2FaSelected() || isAuthApp2FaSelected()) && selRes != null) {
                                 val cx = selRes.optDouble("cx", -1.0)
                                 val cy = selRes.optDouble("cy", -1.0)
@@ -2795,7 +2812,7 @@ class WebViewAutomationEngine(
                                 val ih = selRes.optDouble("ih", 0.0)
                                 if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                     tapWebViewAtCssPoint(cx, cy, iw, ih)
-                                    waitTick(220L)
+                                    waitTick(160L)
                                 }
                             }
                             if (!isSms2FaSelected() || isAuthApp2FaSelected()) {
@@ -2803,8 +2820,8 @@ class WebViewAutomationEngine(
                             }
                         }
                     }
-                    runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1800L) }
-                    waitTick(500L)
+                    runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1500L) }
+                    waitTick(280L)
                 }
                 throw IllegalStateException("2FA phone screen did not load")
             }
@@ -2872,21 +2889,21 @@ class WebViewAutomationEngine(
         when (step) {
             AutomationStep.OPEN_CONTACT_POINTS -> {
                 onLog("Opening Contact Info...", false)
-                navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 600L)
+                navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 240L)
             }
 
             AutomationStep.CLICK_ADD_CONTACT -> {
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(listOf("Add mobile number", "Add a mobile number", "Add phone number"), 220L) != null) return
-                    val matched = waitForElement(listOf("Add new contact", "Add a new contact", "Add contact"), 250L)
+                    if (waitForElement(listOf("Add mobile number", "Add a mobile number", "Add phone number"), 140L) != null) return
+                    val matched = waitForElement(listOf("Add new contact", "Add a new contact", "Add contact"), 160L)
                     if (matched != null) {
-                        runCatching { clickElement(listOf(matched), 2000L) }
-                        waitTick(350L)
+                        runCatching { clickElement(listOf(matched), 1400L) }
+                        waitTick(180L)
                         continue
                     }
-                    waitTick(200L)
+                    waitTick(120L)
                 }
                 throw IllegalStateException("Add new contact not found")
             }
@@ -2898,7 +2915,7 @@ class WebViewAutomationEngine(
                     clickTargets = listOf(matched),
                     nextTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add mobile number"),
                     maxClicks = 5,
-                    perClickWaitMs = 2200L,
+                    perClickWaitMs = 1500L,
                     finalPollMs = POLL_ELEMENT_MS
                 )
             }
@@ -2967,7 +2984,7 @@ class WebViewAutomationEngine(
                 if (ctx.twoFactorEnabled && ctx.twoFactorKey.isNotBlank()) return
                 if (!getWebViewUrl().contains("two_factor", ignoreCase = true)) {
                     onLog("Opening Accounts Center 2FA for Authentication app...", false)
-                    navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                    navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 240L)
                 }
 
                 val otpScreenTargets = listOf(
@@ -3234,9 +3251,9 @@ class WebViewAutomationEngine(
                 if (ctx.email.isBlank()) return
                 val url = getWebViewUrl()
                 if (!url.contains("contact_points", ignoreCase = true) ||
-                    waitForElement(listOf(ctx.email, ctx.email.lowercase()), 500L) == null
+                    waitForElement(listOf(ctx.email, ctx.email.lowercase()), 350L) == null
                 ) {
-                    navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 550L)
+                    navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 240L)
                 }
                 val emailTargets = listOf(ctx.email, ctx.email.lowercase(), "${ctx.email.substringBefore("@")}@", "@")
                 val deleteTargets = listOf("Delete email", "Delete email address", "Remove email", "Remove email address")
@@ -3526,9 +3543,10 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLEAR_AND_NEXT -> {
-                wipeSessionAndCookies { m -> onLog(m, false) }
-                val cooldown = Random.nextLong(1500L, 2500L)
-                onLog("Cycle finished. Cooling down ${cooldown / 1000}s before next run...", false)
+                wipeSessionAndCookies(skipStandbyReload = true) { m -> onLog(m, false) }
+                ctx.sessionClean = true
+                val cooldown = Random.nextLong(600L, 1000L)
+                onLog("Cycle finished. Starting next run...", false)
                 waitTick(cooldown)
             }
 
