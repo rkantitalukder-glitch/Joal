@@ -217,3 +217,36 @@ test("License activation, device binding limit, and cross-user isolation", async
   );
   await assertFails(aliceDb.collection("licenses").get());
 });
+
+test("Telegram config: admin writes, signed-in users get, non-admins & unauth cannot write or list", async () => {
+  const admDb = adminContext(true).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: ALICE_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const payload = {
+    channelTitle: "AutoTask Official",
+    channelUrl: "https://t.me/autotask_official",
+    description: "Join for updates and keys.",
+    requireJoinBeforeRun: false,
+    updatedByUid: ADMIN_UID,
+    updatedAt: new Date(Date.now() - 1000),
+  };
+
+  await assertFails(unauthDb.collection("app_config").doc("telegram").get());
+  await assertFails(aliceDb.collection("app_config").doc("telegram").set({ ...payload, updatedByUid: ALICE_UID }));
+  await assertFails(aliceDb.collection("app_config").get());
+
+  await assertSucceeds(admDb.collection("app_config").doc("telegram").set(payload));
+  await assertSucceeds(aliceDb.collection("app_config").doc("telegram").get());
+
+  // Reject ghost fields and unverified admin spoofing
+  await assertFails(
+    admDb.collection("app_config").doc("telegram").set({ ...payload, extraField: "hack" })
+  );
+  await assertFails(
+    adminContext(false).firestore().collection("app_config").doc("telegram").set(payload)
+  );
+});

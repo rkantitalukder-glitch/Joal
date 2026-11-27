@@ -257,6 +257,13 @@ fun VaultScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (acc.twoFactorKey.isNotBlank()) {
+                                        Text(
+                                            text = "2FA Key: ${acc.twoFactorKey}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
                                     if (acc.createdAtIso.isNotBlank()) {
                                         Text(
                                             text = acc.createdAtIso,
@@ -268,9 +275,12 @@ fun VaultScreen(
 
                                 IconButton(
                                     onClick = {
-                                        clipboard.setText(
-                                            AnnotatedString("${acc.phone}\t${acc.password}\t${acc.username}")
-                                        )
+                                        val copyText = if (acc.twoFactorKey.isNotBlank()) {
+                                            "${acc.phone}\t${acc.password}\t${acc.username}\t${acc.twoFactorKey}"
+                                        } else {
+                                            "${acc.phone}\t${acc.password}\t${acc.username}"
+                                        }
+                                        clipboard.setText(AnnotatedString(copyText))
                                         statusNotice = "Copied ${acc.phone} credentials."
                                     },
                                     modifier = Modifier.testTag("copy_account_$idx")

@@ -51,6 +51,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.TelegramChannelConfig
+import com.example.ui.components.TelegramChannelCard
 
 @Composable
 fun LicenseGateScreen(
@@ -60,8 +62,12 @@ fun LicenseGateScreen(
     isActivating: Boolean,
     activationMessage: String?,
     prefillKey: String = "",
+    telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
+    hasJoinedTelegram: Boolean = false,
+    onTelegramOpened: (String) -> Unit = {},
     onActivateKey: (String) -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenAdminTelegramSetup: (() -> Unit)? = null,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -244,6 +250,16 @@ fun LicenseGateScreen(
                         }
                     }
                 }
+            }
+
+            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
+                TelegramChannelCard(
+                    config = telegramConfig,
+                    hasJoined = hasJoinedTelegram,
+                    isAdmin = isAdmin,
+                    onChannelOpened = onTelegramOpened,
+                    onConfigureInAdmin = if (isAdmin) (onOpenAdminTelegramSetup ?: onOpenAdminPanel) else null
+                )
             }
 
             if (isAdmin) {

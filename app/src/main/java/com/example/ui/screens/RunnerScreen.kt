@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -56,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +71,9 @@ import com.example.R
 import com.example.model.AutomationLogEntry
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
+import com.example.model.TelegramChannelConfig
+import com.example.ui.components.TelegramChannelCard
+import com.example.ui.components.openTelegramChannel
 
 @Composable
 fun RunnerScreen(
@@ -78,6 +84,9 @@ fun RunnerScreen(
     savedPassword: String,
     selectedCountry: Country2Fa,
     logs: List<AutomationLogEntry>,
+    telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
+    hasJoinedTelegram: Boolean = false,
+    onTelegramOpened: (String) -> Unit = {},
     onAttachWebView: (WebView) -> Unit,
     onDetachWebView: (WebView) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -87,6 +96,10 @@ fun RunnerScreen(
     onWipeSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val requiresTelegramJoin = telegramConfig.requireJoinBeforeRun &&
+        telegramConfig.hasConfiguredChannel() &&
+        !hasJoinedTelegram
     var mountedWebView by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -170,6 +183,23 @@ fun RunnerScreen(
                         }
                     }
 
+                    if (telegramConfig.hasConfiguredChannel()) {
+                        IconButton(
+                            onClick = {
+                                openTelegramChannel(context, telegramConfig) { openedUrl ->
+                                    onTelegramOpened(openedUrl)
+                                }
+                            },
+                            modifier = Modifier.testTag("runner_telegram_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Join Telegram channel",
+                                tint = Color(0xFF29B6F6)
+                            )
+                        }
+                    }
+
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(10.dp)
@@ -191,6 +221,16 @@ fun RunnerScreen(
                             contentDescription = if (hudExpanded) "Collapse controls" else "Expand controls"
                         )
                     }
+                }
+
+                if (requiresTelegramJoin) {
+                    TelegramChannelCard(
+                        config = telegramConfig,
+                        hasJoined = false,
+                        isAdmin = false,
+                        onChannelOpened = onTelegramOpened,
+                        compact = true
+                    )
                 }
 
                 AnimatedVisibility(visible = hudExpanded) {
@@ -255,8 +295,15 @@ fun RunnerScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    if (isRunning) onStop()
-                                    else onStart(passwordText, selectedCountry)
+                                    if (isRunning) {
+                                        onStop()
+                                    } else if (requiresTelegramJoin) {
+                                        openTelegramChannel(context, telegramConfig) { openedUrl ->
+                                            onTelegramOpened(openedUrl)
+                                        }
+                                    } else {
+                                        onStart(passwordText, selectedCountry)
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isRunning) {
@@ -277,13 +324,21 @@ fun RunnerScreen(
                                     .testTag(if (isRunning) "runner_stop_button" else "runner_start_button")
                             ) {
                                 Icon(
-                                    imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                    imageVector = when {
+                                        isRunning -> Icons.Rounded.Stop
+                                        requiresTelegramJoin -> Icons.AutoMirrored.Rounded.Send
+                                        else -> Icons.Rounded.PlayArrow
+                                    },
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = stringResource(if (isRunning) R.string.stop_task else R.string.start_task),
+                                    text = when {
+                                        isRunning -> stringResource(R.string.stop_task)
+                                        requiresTelegramJoin -> "Join Telegram"
+                                        else -> stringResource(R.string.start_task)
+                                    },
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }

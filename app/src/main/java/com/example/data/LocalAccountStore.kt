@@ -24,6 +24,7 @@ class LocalAccountStore(private val context: Context) {
         val SELECTED_COUNTRY = stringPreferencesKey("selected_country")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
         val ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
+        val TELEGRAM_JOINED_URL = stringPreferencesKey("telegram_joined_url")
     }
 
     val accountPassword: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
@@ -36,6 +37,10 @@ class LocalAccountStore(private val context: Context) {
 
     val activeLicenseKey: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
         prefs[Keys.ACTIVE_LICENSE_KEY] ?: ""
+    }
+
+    val joinedTelegramUrl: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
+        prefs[Keys.TELEGRAM_JOINED_URL] ?: ""
     }
 
     val savedAccounts: Flow<List<SavedAccountRecord>> = context.autoTaskDataStore.data.map { prefs ->
@@ -57,6 +62,12 @@ class LocalAccountStore(private val context: Context) {
     suspend fun saveActiveLicenseKey(keyCode: String) {
         context.autoTaskDataStore.edit { prefs ->
             prefs[Keys.ACTIVE_LICENSE_KEY] = keyCode.trim().uppercase()
+        }
+    }
+
+    suspend fun markTelegramJoined(normalizedUrl: String) {
+        context.autoTaskDataStore.edit { prefs ->
+            prefs[Keys.TELEGRAM_JOINED_URL] = normalizedUrl.trim()
         }
     }
 
@@ -96,6 +107,7 @@ class LocalAccountStore(private val context: Context) {
                             email = obj.optString("email"),
                             country = obj.optString("country", "BD"),
                             dob = obj.optString("dob", "06/15/1999"),
+                            twoFactorKey = obj.optString("twoFactorKey", ""),
                             createdAtIso = obj.optString("createdAtIso")
                         )
                     )
@@ -117,6 +129,7 @@ class LocalAccountStore(private val context: Context) {
                     put("email", item.email)
                     put("country", item.country)
                     put("dob", item.dob)
+                    put("twoFactorKey", item.twoFactorKey)
                     put("createdAtIso", item.createdAtIso)
                 }
             )

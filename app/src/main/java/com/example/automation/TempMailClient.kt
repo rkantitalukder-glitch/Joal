@@ -41,7 +41,7 @@ class TempMailClient(
             "any.pink",
             "merepost.com"
         )
-        private const val DEFAULT_POLL_INTERVAL_MS = 3000L
+        private const val DEFAULT_POLL_INTERVAL_MS = 1400L
         private const val MAX_RETRIES = 3
         private val CONTEXTUAL_CODE_REGEX = Regex(
             "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6})\\b",
@@ -86,7 +86,7 @@ class TempMailClient(
         while (System.currentTimeMillis() < endAt) {
             if (isAborted()) return false
             val rem = endAt - System.currentTimeMillis()
-            delay(min(250L, rem.coerceAtLeast(1L)))
+            delay(min(100L, rem.coerceAtLeast(1L)))
         }
         return !isAborted()
     }
@@ -213,17 +213,8 @@ class TempMailClient(
                 if (existingMails.isNotEmpty() && i < 4) {
                     continue
                 }
-                var hiddenEmail = ""
-                try {
-                    val hiddenUrl = "$BASE_URL/api/box/hidden?email=${enc(email)}&epin=${enc(token)}"
-                    val hiddenRaw = fetchJsonWithRetry(hiddenUrl, token, 0, isAborted)
-                    val hObj = JSONObject(hiddenRaw)
-                    hiddenEmail = hObj.optString("email", "")
-                } catch (_: Throwable) {
-                    // Optional endpoint
-                }
                 usedEmailsInSession.add(email.lowercase())
-                return TempMailSession(email = email, token = token, hiddenEmail = hiddenEmail)
+                return TempMailSession(email = email, token = token, hiddenEmail = "")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -339,7 +330,7 @@ class TempMailClient(
 
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0L) break
-            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(900).toLong()
+            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(350).toLong()
             if (!interruptibleSleep(min(interval, remaining), isAborted)) {
                 return null
             }

@@ -13,12 +13,14 @@ import com.example.automation.TempMailClient
 import com.example.automation.WebViewAutomationEngine
 import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
+import com.example.data.TelegramConfigRepository
 import com.example.model.AutomationLogEntry
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.LicensePlan
 import com.example.model.LicenseRecord
 import com.example.model.SavedAccountRecord
+import com.example.model.TelegramChannelConfig
 import com.example.model.UiState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -44,6 +46,7 @@ class MainViewModel(
     private val currentUserId: String,
     val deviceId: String,
     private val licenseRepository: LicenseRepository,
+    private val telegramConfigRepository: TelegramConfigRepository,
     private val localAccountStore: LocalAccountStore,
     private val automationEngine: WebViewAutomationEngine
 ) : ViewModel() {
@@ -62,6 +65,9 @@ class MainViewModel(
 
     private val _isGeneratingKey = MutableStateFlow(false)
     val isGeneratingKey: StateFlow<Boolean> = _isGeneratingKey.asStateFlow()
+
+    private val _isSavingTelegramConfig = MutableStateFlow(false)
+    val isSavingTelegramConfig: StateFlow<Boolean> = _isSavingTelegramConfig.asStateFlow()
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -89,6 +95,22 @@ class MainViewModel(
 
     val storedLicenseKey: StateFlow<String> = localAccountStore.activeLicenseKey
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val joinedTelegramUrl: StateFlow<String> = localAccountStore.joinedTelegramUrl
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val telegramConfig: StateFlow<TelegramChannelConfig> =
+        telegramConfigRepository.observeTelegramConfig(currentUserId)
+            .catch { emit(TelegramChannelConfig()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TelegramChannelConfig())
+
+    val hasJoinedTelegramChannel: StateFlow<Boolean> = combine(
+        telegramConfig,
+        joinedTelegramUrl
+    ) { config, joinedUrl ->
+        val currentUrl = config.normalizedJoinUrl()
+        currentUrl.isNotBlank() && joinedUrl.equals(currentUrl, ignoreCase = true)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val savedAccounts: StateFlow<List<SavedAccountRecord>> = localAccountStore.savedAccounts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -215,6 +237,42 @@ class MainViewModel(
         }
     }
 
+    fun saveTelegramConfigAdmin(
+        title: String,
+        rawUrl: String,
+        description: String,
+        requireJoinBeforeRun: Boolean
+    ) {
+        if (_isSavingTelegramConfig.value) return
+        viewModelScope.launch {
+            _isSavingTelegramConfig.value = true
+            _adminActionMessage.value = null
+            telegramConfigRepository.saveTelegramConfig(
+                channelTitle = title,
+                rawChannelUrl = rawUrl,
+                description = description,
+                requireJoinBeforeRun = requireJoinBeforeRun
+            ).onSuccess { saved ->
+                _adminActionMessage.value = if (saved.hasConfiguredChannel()) {
+                    "Telegram channel updated: ${saved.normalizedJoinUrl()}"
+                } else {
+                    "Telegram channel link cleared."
+                }
+            }.onFailure { err ->
+                _adminActionMessage.value = "Telegram save failed: ${err.message}"
+            }
+            _isSavingTelegramConfig.value = false
+        }
+    }
+
+    fun markTelegramChannelJoined(normalizedUrl: String) {
+        if (normalizedUrl.isBlank()) return
+        viewModelScope.launch {
+            localAccountStore.markTelegramJoined(normalizedUrl)
+            appendLog("Opened Telegram channel: $normalizedUrl", isError = false)
+        }
+    }
+
     fun attachWebView(webView: WebView) {
         automationEngine.attachWebView(webView) { url ->
             _currentWebUrl.value = url
@@ -239,6 +297,11 @@ class MainViewModel(
 
     fun startAutomation(passwordInput: String, country: Country2Fa) {
         if (_isRunning.value) return
+        val tg = telegramConfig.value
+        if (tg.requireJoinBeforeRun && tg.hasConfiguredChannel() && !hasJoinedTelegramChannel.value) {
+            appendLog("Please join the Telegram channel before starting automation.", isError = true)
+            return
+        }
         val cleanPwd = passwordInput.trim()
         if (cleanPwd.length < 6) {
             appendLog("Password must be at least 6 characters before starting.", isError = true)
@@ -340,6 +403,7 @@ class MainViewModel(
                     currentUserId = currentUserId,
                     deviceId = resolveDeviceId(appContext),
                     licenseRepository = LicenseRepository(appContext),
+                    telegramConfigRepository = TelegramConfigRepository(appContext),
                     localAccountStore = LocalAccountStore(appContext),
                     automationEngine = WebViewAutomationEngine(TempMailClient())
                 )

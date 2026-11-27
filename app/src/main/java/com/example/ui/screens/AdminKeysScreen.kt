@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -59,13 +61,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.LicensePlan
 import com.example.model.LicenseRecord
+import com.example.model.TelegramChannelConfig
 import com.example.model.UiState
+import com.example.ui.components.AdminTelegramConfigCard
+import com.example.ui.components.TelegramChannelCard
+
+private enum class AdminSection { KEYS, TELEGRAM }
 
 @Composable
 fun AdminKeysScreen(
     licensesState: UiState<List<LicenseRecord>>,
     isGenerating: Boolean,
     actionMessage: String?,
+    telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
+    isSavingTelegramConfig: Boolean = false,
+    initialShowTelegramTab: Boolean = false,
     showBackNavigation: Boolean = false,
     onBack: () -> Unit = {},
     onUseKeyOnDevice: ((String) -> Unit)? = null,
@@ -73,6 +83,7 @@ fun AdminKeysScreen(
     onToggleRevoke: (LicenseRecord) -> Unit,
     onResetDevices: (String) -> Unit,
     onDeleteKey: (String) -> Unit,
+    onSaveTelegramConfig: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (showBackNavigation) {
@@ -80,6 +91,9 @@ fun AdminKeysScreen(
     }
 
     val clipboard = LocalClipboardManager.current
+    var activeSection by remember(initialShowTelegramTab) {
+        mutableStateOf(if (initialShowTelegramTab) AdminSection.TELEGRAM else AdminSection.KEYS)
+    }
     var selectedPlan by remember { mutableStateOf(LicensePlan.THIRTY_DAYS) }
     var maxDevices by remember { mutableIntStateOf(1) }
     var noteText by remember { mutableStateOf("") }
@@ -116,18 +130,98 @@ fun AdminKeysScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "License Key Admin",
+                        text = "Admin Console",
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Mint, bind-reset, revoke, or delete cloud license keys",
+                        text = "Manage license keys & official Telegram channel link",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Generator Card
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = activeSection == AdminSection.KEYS,
+                    onClick = { activeSection = AdminSection.KEYS },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnKey,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("License Keys") },
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .testTag("admin_section_keys")
+                )
+                FilterChip(
+                    selected = activeSection == AdminSection.TELEGRAM,
+                    onClick = { activeSection = AdminSection.TELEGRAM },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Campaign,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Telegram Channel") },
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .testTag("admin_section_telegram")
+                )
+            }
+
+            if (activeSection == AdminSection.TELEGRAM) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (!actionMessage.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = actionMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    AdminTelegramConfigCard(
+                        config = telegramConfig,
+                        isSaving = isSavingTelegramConfig,
+                        onSaveConfig = onSaveTelegramConfig
+                    )
+
+                    if (telegramConfig.hasConfiguredChannel()) {
+                        Text(
+                            text = "User Preview",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TelegramChannelCard(
+                            config = telegramConfig,
+                            hasJoined = false,
+                            isAdmin = true,
+                            onChannelOpened = {}
+                        )
+                    }
+                }
+            } else {
+                // Generator Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(18.dp),
@@ -317,6 +411,7 @@ fun AdminKeysScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

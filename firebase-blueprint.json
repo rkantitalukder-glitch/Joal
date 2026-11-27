@@ -97,6 +97,46 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "TelegramConfig": {
+      "title": "TelegramConfig",
+      "description": "Admin-managed Telegram channel configuration displayed to users for joining.",
+      "type": "object",
+      "properties": {
+        "channelTitle": {
+          "type": "string",
+          "description": "Display title of the Telegram channel."
+        },
+        "channelUrl": {
+          "type": "string",
+          "description": "Normalized Telegram channel URL or invite link (e.g. https://t.me/...)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short message explaining why users should join the channel."
+        },
+        "requireJoinBeforeRun": {
+          "type": "boolean",
+          "description": "Whether users are prompted to open/join the channel before starting Runner."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who updated the config."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "channelTitle",
+        "channelUrl",
+        "description",
+        "requireJoinBeforeRun",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -107,6 +147,10 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Authorized license administrators."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/TelegramConfig" },
+      "description": "Remote app configuration documents such as Telegram channel settings."
     }
   }
 }

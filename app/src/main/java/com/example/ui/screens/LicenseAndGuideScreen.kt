@@ -39,12 +39,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.LicenseRecord
+import com.example.model.TelegramChannelConfig
+import com.example.ui.components.TelegramChannelCard
 
 @Composable
 fun LicenseAndGuideScreen(
     activeLicense: LicenseRecord?,
     userEmail: String,
     deviceId: String,
+    isAdmin: Boolean = false,
+    telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
+    hasJoinedTelegram: Boolean = false,
+    onTelegramOpened: (String) -> Unit = {},
+    onOpenAdminTelegramSetup: (() -> Unit)? = null,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +136,16 @@ fun LicenseAndGuideScreen(
                         Text(stringResource(R.string.sign_out))
                     }
                 }
+            }
+
+            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
+                TelegramChannelCard(
+                    config = telegramConfig,
+                    hasJoined = hasJoinedTelegram,
+                    isAdmin = isAdmin,
+                    onChannelOpened = onTelegramOpened,
+                    onConfigureInAdmin = if (isAdmin) onOpenAdminTelegramSetup else null
+                )
             }
 
             // Extension -> APK Guide (Bengali + English)

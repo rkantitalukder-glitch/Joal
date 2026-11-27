@@ -150,6 +150,8 @@ enum class AutomationStep(val key: String, val label: String) {
     CLICK_ADD_CONTACT("click_add_contact", "Adding new contact"),
     CLICK_ADD_MOBILE("click_add_mobile", "Selecting Add mobile"),
     FILL_PHONE_CONTACT("fill_phone_contact", "Submitting contact phone"),
+    SETUP_AUTH_APP_2FA("setup_auth_app_2fa", "Enabling Authentication app 2FA"),
+    VERIFY_AUTH_APP_2FA("verify_auth_app_2fa", "Verifying 2FA authenticator code"),
     CLICK_EMAIL_CONTACT("click_email_contact", "Selecting email to remove"),
     CLICK_DELETE_EMAIL_OPTION("click_delete_email_option", "Opening delete email"),
     CONFIRM_DELETE_EMAIL("confirm_delete_email", "Confirming email deletion"),
@@ -165,6 +167,7 @@ data class SavedAccountRecord(
     val email: String = "",
     val country: String = "BD",
     val dob: String = "06/15/1999",
+    val twoFactorKey: String = "",
     val createdAtIso: String = ""
 )
 
@@ -174,3 +177,80 @@ data class AutomationLogEntry(
     val message: String,
     val isError: Boolean = false
 )
+
+@Keep
+@IgnoreExtraProperties
+data class TelegramChannelConfig(
+    @DocumentId val id: String = "",
+    val channelTitle: String = "AutoTask Official Channel",
+    val channelUrl: String = "",
+    val description: String = "Join our Telegram channel for latest APK updates, license keys & support.",
+    val requireJoinBeforeRun: Boolean = false,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun hasConfiguredChannel(): Boolean = normalizedJoinUrl().isNotBlank()
+
+    fun normalizedJoinUrl(): String = normalizeTelegramUrl(channelUrl)
+
+    fun telegramAppUri(): String? = buildTelegramAppUri(normalizedJoinUrl())
+
+    companion object {
+        fun normalizeTelegramUrl(rawInput: String): String {
+            val raw = rawInput.trim()
+            if (raw.isBlank()) return ""
+            if (raw.startsWith("@")) {
+                val handle = raw.removePrefix("@").trim().takeWhile { !it.isWhitespace() }
+                return if (handle.matches(Regex("^[a-zA-Z0-9_]{4,64}$"))) {
+                    "https://t.me/$handle"
+                } else {
+                    ""
+                }
+            }
+            val lower = raw.lowercase()
+            return when {
+                lower.startsWith("https://t.me/") -> raw
+                lower.startsWith("http://t.me/") -> "https://" + raw.removePrefix("http://")
+                lower.startsWith("https://telegram.me/") -> raw
+                lower.startsWith("http://telegram.me/") -> "https://" + raw.removePrefix("http://")
+                lower.startsWith("t.me/") -> "https://$raw"
+                lower.startsWith("telegram.me/") -> "https://$raw"
+                lower.startsWith("tg://resolve?domain=") -> {
+                    val domain = raw.substringAfter("domain=").substringBefore("&").trim()
+                    if (domain.isNotBlank()) "https://t.me/$domain" else ""
+                }
+                lower.startsWith("tg://join?invite=") -> {
+                    val invite = raw.substringAfter("invite=").substringBefore("&").trim()
+                    if (invite.isNotBlank()) "https://t.me/+$invite" else ""
+                }
+                !raw.contains("://") && !raw.contains(" ") && raw.matches(Regex("^[a-zA-Z0-9_]{4,64}$")) ->
+                    "https://t.me/$raw"
+                else -> ""
+            }
+        }
+
+        fun buildTelegramAppUri(httpsUrl: String): String? {
+            if (httpsUrl.isBlank()) return null
+            val path = httpsUrl
+                .removePrefix("https://t.me/")
+                .removePrefix("https://telegram.me/")
+                .trim()
+                .trimStart('/')
+            if (path.isBlank()) return null
+            return when {
+                path.startsWith("+") -> {
+                    val invite = path.removePrefix("+").substringBefore("?").substringBefore("/")
+                    if (invite.isNotBlank()) "tg://join?invite=$invite" else null
+                }
+                path.startsWith("joinchat/") -> {
+                    val invite = path.removePrefix("joinchat/").substringBefore("?").substringBefore("/")
+                    if (invite.isNotBlank()) "tg://join?invite=$invite" else null
+                }
+                else -> {
+                    val domain = path.substringBefore("?").substringBefore("/")
+                    if (domain.isNotBlank()) "tg://resolve?domain=$domain" else null
+                }
+            }
+        }
+    }
+}

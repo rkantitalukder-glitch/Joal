@@ -71,6 +71,22 @@ service cloud.firestore {
              data.createdAt <= request.time;
     }
 
+    function isValidTelegramConfig(data) {
+      return data.channelTitle is string &&
+             data.channelTitle.size() >= 1 &&
+             data.channelTitle.size() <= 80 &&
+             data.channelUrl is string &&
+             data.channelUrl.size() <= 200 &&
+             data.description is string &&
+             data.description.size() <= 240 &&
+             data.requireJoinBeforeRun is bool &&
+             data.updatedByUid is string &&
+             data.updatedByUid == request.auth.uid &&
+             data.updatedByUid.size() <= 128 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
     match /licenses/{licenseKey} {
       allow get: if isAdmin() || (
         isSignedIn() &&
@@ -151,6 +167,24 @@ service cloud.firestore {
                                incoming().keys().hasAll(['uid', 'email', 'createdAt']) &&
                                incoming().keys().hasOnly(['uid', 'email', 'createdAt']);
       allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               isValidId(configId) &&
+                               configId == 'telegram' &&
+                               isValidTelegramConfig(incoming()) &&
+                               incoming().keys().hasAll([
+                                 'channelTitle', 'channelUrl', 'description',
+                                 'requireJoinBeforeRun', 'updatedByUid', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'channelTitle', 'channelUrl', 'description',
+                                 'requireJoinBeforeRun', 'updatedByUid', 'updatedAt'
+                               ]);
+      allow delete: if isAdmin() && isValidId(configId);
     }
   }
 }

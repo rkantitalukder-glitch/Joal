@@ -149,6 +149,9 @@ private fun AuthenticatedShell(
     val adminLicensesState by viewModel.adminLicensesState.collectAsStateWithLifecycle()
     val isGeneratingKey by viewModel.isGeneratingKey.collectAsStateWithLifecycle()
     val adminActionMessage by viewModel.adminActionMessage.collectAsStateWithLifecycle()
+    val telegramConfig by viewModel.telegramConfig.collectAsStateWithLifecycle()
+    val hasJoinedTelegram by viewModel.hasJoinedTelegramChannel.collectAsStateWithLifecycle()
+    val isSavingTelegramConfig by viewModel.isSavingTelegramConfig.collectAsStateWithLifecycle()
 
     val isRunning by viewModel.isRunning.collectAsStateWithLifecycle()
     val currentStep by viewModel.currentStep.collectAsStateWithLifecycle()
@@ -161,6 +164,7 @@ private fun AuthenticatedShell(
 
     var selectedTab by remember { mutableStateOf(AppTab.RUNNER) }
     var gateShowsAdmin by remember { mutableStateOf(false) }
+    var openAdminTelegramSection by remember { mutableStateOf(false) }
     var prefillLicenseKey by remember { mutableStateOf("") }
 
     val performSignOut: () -> Unit = {
@@ -191,10 +195,17 @@ private fun AuthenticatedShell(
                     licensesState = adminLicensesState,
                     isGenerating = isGeneratingKey,
                     actionMessage = adminActionMessage,
+                    telegramConfig = telegramConfig,
+                    isSavingTelegramConfig = isSavingTelegramConfig,
+                    initialShowTelegramTab = openAdminTelegramSection,
                     showBackNavigation = true,
-                    onBack = { gateShowsAdmin = false },
+                    onBack = {
+                        openAdminTelegramSection = false
+                        gateShowsAdmin = false
+                    },
                     onUseKeyOnDevice = { keyCode ->
                         prefillLicenseKey = keyCode
+                        openAdminTelegramSection = false
                         gateShowsAdmin = false
                         viewModel.activateLicense(keyCode)
                     },
@@ -202,6 +213,7 @@ private fun AuthenticatedShell(
                     onToggleRevoke = viewModel::toggleRevokeAdmin,
                     onResetDevices = viewModel::resetDevicesAdmin,
                     onDeleteKey = viewModel::deleteLicenseAdmin,
+                    onSaveTelegramConfig = viewModel::saveTelegramConfigAdmin,
                     modifier = Modifier.padding(innerPadding)
                 )
             } else {
@@ -212,8 +224,18 @@ private fun AuthenticatedShell(
                     isActivating = isActivatingKey,
                     activationMessage = activationMessage,
                     prefillKey = prefillLicenseKey,
+                    telegramConfig = telegramConfig,
+                    hasJoinedTelegram = hasJoinedTelegram,
+                    onTelegramOpened = viewModel::markTelegramChannelJoined,
                     onActivateKey = viewModel::activateLicense,
-                    onOpenAdminPanel = { gateShowsAdmin = true },
+                    onOpenAdminPanel = {
+                        openAdminTelegramSection = false
+                        gateShowsAdmin = true
+                    },
+                    onOpenAdminTelegramSetup = {
+                        openAdminTelegramSection = true
+                        gateShowsAdmin = true
+                    },
                     onSignOut = performSignOut,
                     modifier = Modifier.padding(innerPadding)
                 )
@@ -241,7 +263,10 @@ private fun AuthenticatedShell(
                         visibleTabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
+                                onClick = {
+                                    if (tab != AppTab.ADMIN) openAdminTelegramSection = false
+                                    selectedTab = tab
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = tab.icon,
@@ -268,7 +293,10 @@ private fun AuthenticatedShell(
                         visibleTabs.forEach { tab ->
                             NavigationRailItem(
                                 selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
+                                onClick = {
+                                    if (tab != AppTab.ADMIN) openAdminTelegramSection = false
+                                    selectedTab = tab
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = tab.icon,
@@ -292,6 +320,9 @@ private fun AuthenticatedShell(
                             savedPassword = savedPassword,
                             selectedCountry = selectedCountry,
                             logs = logs,
+                            telegramConfig = telegramConfig,
+                            hasJoinedTelegram = hasJoinedTelegram,
+                            onTelegramOpened = viewModel::markTelegramChannelJoined,
                             onAttachWebView = viewModel::attachWebView,
                             onDetachWebView = viewModel::detachWebView,
                             onPasswordChange = viewModel::updatePassword,
@@ -310,6 +341,16 @@ private fun AuthenticatedShell(
                             activeLicense = activeLicense,
                             userEmail = userEmail,
                             deviceId = viewModel.deviceId,
+                            isAdmin = isAdmin,
+                            telegramConfig = telegramConfig,
+                            hasJoinedTelegram = hasJoinedTelegram,
+                            onTelegramOpened = viewModel::markTelegramChannelJoined,
+                            onOpenAdminTelegramSetup = if (isAdmin) {
+                                {
+                                    openAdminTelegramSection = true
+                                    selectedTab = AppTab.ADMIN
+                                }
+                            } else null,
                             onSignOut = performSignOut
                         )
 
@@ -317,11 +358,15 @@ private fun AuthenticatedShell(
                             licensesState = adminLicensesState,
                             isGenerating = isGeneratingKey,
                             actionMessage = adminActionMessage,
+                            telegramConfig = telegramConfig,
+                            isSavingTelegramConfig = isSavingTelegramConfig,
+                            initialShowTelegramTab = openAdminTelegramSection,
                             showBackNavigation = false,
                             onGenerateKey = viewModel::generateAdminLicense,
                             onToggleRevoke = viewModel::toggleRevokeAdmin,
                             onResetDevices = viewModel::resetDevicesAdmin,
-                            onDeleteKey = viewModel::deleteLicenseAdmin
+                            onDeleteKey = viewModel::deleteLicenseAdmin,
+                            onSaveTelegramConfig = viewModel::saveTelegramConfigAdmin
                         )
                     }
                 }
