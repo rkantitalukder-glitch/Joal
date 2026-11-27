@@ -75,12 +75,58 @@ enum class Country2Fa(
     val searchTerm: String
 ) {
     BD("BD", "Bangladesh", "+880", "Bangladesh"),
+    IN("IN", "India", "+91", "India"),
+    PK("PK", "Pakistan", "+92", "Pakistan"),
+    NP("NP", "Nepal", "+977", "Nepal"),
+    LK("LK", "Sri Lanka", "+94", "Sri Lanka"),
     US("US", "United States", "+1", "United States"),
     CA("CA", "Canada", "+1", "Canada"),
-    JP("JP", "Japan", "+81", "Japan");
+    GB("GB", "United Kingdom", "+44", "United Kingdom"),
+    AU("AU", "Australia", "+61", "Australia"),
+    NZ("NZ", "New Zealand", "+64", "New Zealand"),
+    MY("MY", "Malaysia", "+60", "Malaysia"),
+    SG("SG", "Singapore", "+65", "Singapore"),
+    ID("ID", "Indonesia", "+62", "Indonesia"),
+    PH("PH", "Philippines", "+63", "Philippines"),
+    TH("TH", "Thailand", "+66", "Thailand"),
+    VN("VN", "Vietnam", "+84", "Vietnam"),
+    JP("JP", "Japan", "+81", "Japan"),
+    KR("KR", "South Korea", "+82", "South Korea"),
+    TW("TW", "Taiwan", "+886", "Taiwan"),
+    HK("HK", "Hong Kong", "+852", "Hong Kong"),
+    SA("SA", "Saudi Arabia", "+966", "Saudi Arabia"),
+    AE("AE", "United Arab Emirates", "+971", "United Arab Emirates"),
+    QA("QA", "Qatar", "+974", "Qatar"),
+    KW("KW", "Kuwait", "+965", "Kuwait"),
+    OM("OM", "Oman", "+968", "Oman"),
+    DE("DE", "Germany", "+49", "Germany"),
+    FR("FR", "France", "+33", "France"),
+    IT("IT", "Italy", "+39", "Italy"),
+    ES("ES", "Spain", "+34", "Spain"),
+    NL("NL", "Netherlands", "+31", "Netherlands"),
+    PT("PT", "Portugal", "+351", "Portugal"),
+    PL("PL", "Poland", "+48", "Poland"),
+    SE("SE", "Sweden", "+46", "Sweden"),
+    CH("CH", "Switzerland", "+41", "Switzerland"),
+    TR("TR", "Turkey", "+90", "Turkey"),
+    RU("RU", "Russia", "+7", "Russia"),
+    BR("BR", "Brazil", "+55", "Brazil"),
+    MX("MX", "Mexico", "+52", "Mexico"),
+    AR("AR", "Argentina", "+54", "Argentina"),
+    NG("NG", "Nigeria", "+234", "Nigeria"),
+    ZA("ZA", "South Africa", "+27", "South Africa"),
+    EG("EG", "Egypt", "+20", "Egypt");
+
+    private fun randomDigits(count: Int): String =
+        buildString(count) { repeat(count) { append(Random.nextInt(0, 10)) } }
 
     fun generatePhone(): String {
         return when (this) {
+            BD -> "019${randomDigits(8)}"
+            IN -> "${listOf("98", "97", "96", "99", "91", "88", "89", "79", "70").random()}${randomDigits(8)}"
+            PK -> "3${listOf("00", "01", "12", "13", "21", "33", "45").random()}${randomDigits(7)}"
+            NP -> "98${listOf("0", "1", "4", "5", "6").random()}${randomDigits(7)}"
+            LK -> "7${listOf("1", "2", "5", "6", "7", "8").random()}${randomDigits(7)}"
             US -> {
                 val areas = listOf(
                     "201", "202", "206", "212", "213", "214", "305", "310",
@@ -92,8 +138,7 @@ enum class Country2Fa(
                 if (exchange == "555" || exchange.endsWith("11")) {
                     exchange = "${Random.nextInt(2, 10)}${Random.nextInt(2, 9)}${Random.nextInt(2, 10)}"
                 }
-                val sub = Random.nextInt(1000, 10000).toString()
-                "$area$exchange$sub"
+                "$area$exchange${Random.nextInt(1000, 10000)}"
             }
             CA -> {
                 val areas = listOf(
@@ -105,14 +150,43 @@ enum class Country2Fa(
                 if (exchange == "555" || exchange.endsWith("11")) {
                     exchange = "${Random.nextInt(2, 10)}${Random.nextInt(2, 9)}${Random.nextInt(2, 10)}"
                 }
-                val sub = Random.nextInt(1000, 10000).toString()
-                "$area$exchange$sub"
+                "$area$exchange${Random.nextInt(1000, 10000)}"
             }
-            JP -> {
-                val prefix = listOf("90", "80", "70").random()
-                "$prefix${Random.nextInt(10000000, 100000000)}"
-            }
-            BD -> "019${Random.nextInt(10000000, 100000000)}"
+            GB -> "7${listOf("4", "5", "7", "8", "9").random()}${randomDigits(8)}"
+            AU -> "4${listOf("1", "2", "3", "5", "7", "8", "9").random()}${randomDigits(7)}"
+            NZ -> "2${listOf("1", "2", "7", "9").random()}${randomDigits(7)}"
+            MY -> "1${listOf("1", "2", "3", "6", "7", "8", "9").random()}${randomDigits(7)}"
+            SG -> "${listOf("8", "9").random()}${randomDigits(7)}"
+            ID -> "8${listOf("12", "13", "21", "52", "57", "78", "96").random()}${randomDigits(7)}"
+            PH -> "9${listOf("17", "18", "19", "27", "56", "77", "95").random()}${randomDigits(7)}"
+            TH -> "${listOf("8", "9", "6").random()}${randomDigits(8)}"
+            VN -> "${listOf("90", "91", "93", "96", "97", "98", "32", "35", "70").random()}${randomDigits(7)}"
+            JP -> "${listOf("90", "80", "70").random()}${randomDigits(8)}"
+            KR -> "10${randomDigits(8)}"
+            TW -> "9${listOf("1", "2", "3", "5", "6", "7", "8").random()}${randomDigits(7)}"
+            HK -> "${listOf("5", "6", "9").random()}${randomDigits(7)}"
+            SA -> "5${listOf("0", "3", "4", "5", "6", "8", "9").random()}${randomDigits(7)}"
+            AE -> "5${listOf("0", "2", "4", "5", "6", "8").random()}${randomDigits(7)}"
+            QA -> "${listOf("3", "5", "6", "7").random()}${randomDigits(7)}"
+            KW -> "${listOf("5", "6", "9").random()}${randomDigits(7)}"
+            OM -> "9${listOf("1", "2", "3", "5", "6", "8", "9").random()}${randomDigits(6)}"
+            DE -> "1${listOf("51", "52", "57", "60", "62", "70", "71", "76", "79").random()}${randomDigits(7)}"
+            FR -> "${listOf("6", "7").random()}${randomDigits(8)}"
+            IT -> "3${listOf("20", "28", "33", "47", "48", "49", "51", "88").random()}${randomDigits(7)}"
+            ES -> "${listOf("6", "7").random()}${randomDigits(8)}"
+            NL -> "6${randomDigits(8)}"
+            PT -> "9${listOf("1", "2", "3", "6").random()}${randomDigits(7)}"
+            PL -> "${listOf("50", "51", "60", "66", "69", "72", "78", "79", "88").random()}${randomDigits(7)}"
+            SE -> "7${listOf("0", "2", "3", "6", "9").random()}${randomDigits(7)}"
+            CH -> "7${listOf("6", "7", "8", "9").random()}${randomDigits(7)}"
+            TR -> "5${listOf("05", "32", "35", "42", "44", "55").random()}${randomDigits(7)}"
+            RU -> "9${listOf("03", "05", "16", "25", "26", "65", "85").random()}${randomDigits(7)}"
+            BR -> "${listOf("11", "21", "31", "41", "51", "61", "71", "85").random()}9${randomDigits(8)}"
+            MX -> "${listOf("55", "33", "81", "22", "44", "65").random()}${randomDigits(8)}"
+            AR -> "911${randomDigits(8)}"
+            NG -> "${listOf("803", "805", "806", "809", "810", "813", "903", "909").random()}${randomDigits(7)}"
+            ZA -> "${listOf("60", "71", "72", "76", "79", "82", "83", "84").random()}${randomDigits(7)}"
+            EG -> "1${listOf("0", "1", "2", "5").random()}${randomDigits(8)}"
         }
     }
 

@@ -1296,7 +1296,7 @@ class WebViewAutomationEngine(
                   var btns = queryDeep('button, [role="button"], input[type="submit"]');
                   var c = btns.find(function(b) {
                     var t = (b.innerText || b.textContent || b.value || '').trim().toLowerCase();
-                    return t === 'confirm' || t === 'verify' || t === 'continue';
+                    return t === 'confirm' || t === 'verify' || t === 'continue' || t === 'next' || t === 'done' || t === 'submit';
                   });
                   var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])');
                   var digits = inputs.map(function(i) { return (i.value || '').trim(); }).join('');
@@ -1393,7 +1393,7 @@ class WebViewAutomationEngine(
                   var btns = queryDeep('button, [role="button"], input[type="submit"]');
                   var c = btns.find(function(b) {
                     var t = (b.innerText || b.textContent || b.value || '').trim().toLowerCase();
-                    return t === 'confirm' || t === 'verify' || t === 'continue';
+                    return t === 'confirm' || t === 'verify' || t === 'continue' || t === 'next' || t === 'done' || t === 'submit';
                   });
                   var enabled = c ? (!c.disabled && c.getAttribute('aria-disabled') !== 'true') : false;
                   return JSON.stringify({ digitsOk: digits.includes($codeQuoted), enabled: enabled });
@@ -1736,16 +1736,29 @@ class WebViewAutomationEngine(
                 }
                 return true;
               };
+              var isButtonLike = function(n) {
+                return !!(n && n.closest && n.closest('button, a, [role="button"]'));
+              };
               var extractFromStr = function(str, strictToken) {
                 if (!str) return null;
                 var otpMatch = str.match(/[?&]secret=([A-Za-z2-7=]{16,128})/i);
                 if (otpMatch && otpMatch[1]) return otpMatch[1];
-                var grouped = str.match(/\b([A-Za-z2-7]{4}(?:[\s-]+[A-Za-z2-7]{4}){3,15})\b/);
-                if (grouped && grouped[1]) return grouped[1];
-                var compact = str.match(/\b([A-Z2-7]{16,64})\b/);
-                if (compact && compact[1]) {
-                  if (!strictToken || /[2-7]/.test(compact[1]) || compact[1].length >= 24) {
-                    return compact[1];
+                var lines = String(str).split(/\r?\n/);
+                for (var li = 0; li < lines.length; li++) {
+                  var line = lines[li].trim();
+                  if (!line) continue;
+                  var low = line.toLowerCase();
+                  if (low === 'copy' || low === 'copy key' || low.includes('copy key')) {
+                    line = line.replace(/copy\s*key/gi, '').trim();
+                  }
+                  if (!line) continue;
+                  var grouped = line.match(/\b([A-Z2-7]{4}(?:[ \t-]+[A-Z2-7]{4}){3,15})\b/);
+                  if (grouped && grouped[1]) return grouped[1];
+                  var compact = line.match(/\b([A-Z2-7]{16,64})\b/);
+                  if (compact && compact[1]) {
+                    if (!strictToken || /[2-7]/.test(compact[1]) || compact[1].length >= 24) {
+                      return compact[1];
+                    }
                   }
                 }
                 return null;
@@ -1759,7 +1772,7 @@ class WebViewAutomationEngine(
                 if (hit) return hit;
               }
 
-              // 2) Nearby "Copy key" button containers
+              // 2) Read-only inputs or leaf nodes inside container near "Copy key" button (excluding button text itself)
               var btns = queryDeep('button, [role="button"], a').filter(function(b) {
                 if (!isVisible(b)) return false;
                 var t = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -1773,15 +1786,22 @@ class WebViewAutomationEngine(
                     var ihit = extractFromStr(ins[k].value || '', false);
                     if (ihit) return ihit;
                   }
-                  var ptxt = (p.innerText || p.textContent || '').trim();
-                  var thit = extractFromStr(ptxt, true);
-                  if (thit) return thit;
+                  var leaves = p.querySelectorAll ? Array.from(p.querySelectorAll('code, pre, strong, b, span, div, p')) : [];
+                  for (var l = 0; l < leaves.length; l++) {
+                    if (isButtonLike(leaves[l])) continue;
+                    var ltxt = (leaves[l].textContent || '').trim();
+                    if (!ltxt || ltxt.length > 120) continue;
+                    var lhit = extractFromStr(ltxt, true);
+                    if (lhit) return lhit;
+                  }
                   p = p.parentElement;
                 }
               }
 
-              // 3) Inputs, code/pre, and leaf text nodes
-              var fields = queryDeep('input, textarea, code, pre, strong, b, span, div, p').filter(isVisible);
+              // 3) All inputs, code/pre, and leaf text nodes (using raw textContent & skipping buttons)
+              var fields = queryDeep('input, textarea, code, pre, strong, b, span, div, p').filter(function(n) {
+                return isVisible(n) && !isButtonLike(n);
+              });
               for (var f = 0; f < fields.length; f++) {
                 var el = fields[f];
                 if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -1790,16 +1810,16 @@ class WebViewAutomationEngine(
                   continue;
                 }
                 if (el.children && el.children.length > 3) continue;
-                var txt = (el.innerText || el.textContent || '').trim();
+                var txt = (el.textContent || '').trim();
                 if (!txt || txt.length > 160) continue;
                 var mhit = extractFromStr(txt, true);
                 if (mhit) return mhit;
               }
 
-              // 4) Full body text fallback for grouped 4-char key
+              // 4) Full body text fallback line-by-line
               var bodyTxt = (document.body && document.body.innerText) || '';
-              var groupedBody = bodyTxt.match(/\b([A-Za-z2-7]{4}(?:\s+[A-Za-z2-7]{4}){3,15})\b/);
-              if (groupedBody && groupedBody[1]) return groupedBody[1];
+              var bhit = extractFromStr(bodyTxt, true);
+              if (bhit) return bhit;
               return null;
             })();
             """.trimIndent()
@@ -1807,6 +1827,38 @@ class WebViewAutomationEngine(
 
         val sanitized = TotpGenerator.sanitizeSecret(rawCandidate)
         return sanitized.takeIf { TotpGenerator.isValidBase32Secret(it) }
+    }
+
+    private suspend fun isConnectDeviceScreen(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+              var isConnect = body.includes('connect device') || body.includes('name this device') || body.includes('identify each device');
+              var isOtp = body.includes('get your code') || body.includes('6-digit code generated');
+              return JSON.stringify({ isConnect: isConnect && !isOtp });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("isConnect") == true
+    }
+
+    private suspend fun handleConnectDeviceIfPresent(onLog: (String, Boolean) -> Unit): Boolean {
+        if (!isConnectDeviceScreen()) return false
+        val nameSelectors = listOf(
+            "input[aria-label*=\"Name\" i]",
+            "input[placeholder*=\"Name\" i]",
+            "input[name*=\"name\" i]",
+            "input[type=\"text\"]",
+            "input:not([type])"
+        )
+        fillInput(nameSelectors, "Rs marketing")
+        onLog("Entered Connect device name: Rs marketing", false)
+        runCatching {
+            clickElement(listOf("Next", "Continue", "Save", "button[type=\"submit\"]"), 1800L)
+        }
+        waitTick(450L)
+        return true
     }
 
     private suspend fun ensureCountryCodeSelectedIfPresent(country: Country2Fa): Boolean {
@@ -1828,7 +1880,7 @@ class WebViewAutomationEngine(
               });
               if (!picker) return JSON.stringify({ hasPicker: false, alreadyMatched: false });
               var pTxt = ((picker.innerText || picker.textContent || '') + ' ' + (picker.getAttribute('aria-label') || '')).toLowerCase();
-              var matched = pTxt.includes(searchTerm) || (pTxt.includes(dial) && (dial !== '+1' || pTxt.includes(code) || pTxt.includes(searchTerm)));
+              var matched = pTxt.includes(searchTerm) || (pTxt.includes(dial) && (dial !== '+1' && dial !== '+7' && dial !== '+44' && dial !== '+61' || pTxt.includes(code) || pTxt.includes(searchTerm)));
               if (!matched) {
                 if (picker.scrollIntoView) picker.scrollIntoView({ block: 'center', behavior: 'instant' });
                 picker.click();
@@ -1856,12 +1908,20 @@ class WebViewAutomationEngine(
               var term = ${JSONObject.quote(searchTerm.lowercase())};
               var dial = ${JSONObject.quote(dial.lowercase())};
               var items = Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], [role="radio"], [role="button"], li, div, span'));
-              var hit = items.find(function(el) {
+              var candidates = items.filter(function(el) {
                 var r = el.getBoundingClientRect();
                 if (r.width <= 16 || r.height <= 10 || r.height > 120) return false;
                 var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                return t.includes(term) && (t.includes(dial) || t.length < 45);
+                return t.includes(term) && (t.includes(dial) || t.length < 48);
+              }).sort(function(a, b) {
+                var ta = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                var tb = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                var aExact = ta.startsWith(term) || ta.includes(term + ' (' + dial) ? 0 : 1;
+                var bExact = tb.startsWith(term) || tb.includes(term + ' (' + dial) ? 0 : 1;
+                if (aExact !== bExact) return aExact - bExact;
+                return ta.length - tb.length;
               });
+              var hit = candidates[0];
               if (!hit) return JSON.stringify({ ok: false });
               var target = hit.closest('[role="option"], [role="menuitem"], [role="radio"], [role="button"], li') || hit;
               if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -2585,20 +2645,22 @@ class WebViewAutomationEngine(
                 onLog("Opening Accounts Center 2FA for Authentication app...", false)
                 navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 550L)
 
-                val codeInputTargets = listOf(
-                    "Enter code",
+                val otpScreenTargets = listOf(
+                    "Get your code from your authentication app",
                     "Enter the 6-digit code",
                     "Enter confirmation code",
                     "input[autocomplete=\"one-time-code\"]",
                     "input[maxlength=\"6\"]",
                     "input[maxlength=\"1\"]",
                     "input[inputmode=\"numeric\"]",
-                    "input[name*=\"code\" i]",
-                    "input[aria-label*=\"code\" i]"
+                    "input[aria-label*=\"Enter code\" i]",
+                    "input[placeholder*=\"Enter code\" i]",
+                    "input[name*=\"code\" i]"
                 )
                 val qrTargets = listOf(
                     "Scan this QR code",
                     "Copy key",
+                    "Copy and enter 6-digit code",
                     "Set up via third-party app",
                     "Instructions for setup",
                     "Use an authentication app",
@@ -2607,7 +2669,11 @@ class WebViewAutomationEngine(
                 val deadline = System.currentTimeMillis() + 35_000L
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (ctx.twoFactorKey.isNotBlank() && waitForElement(codeInputTargets, 160L) != null) {
+                    if (handleConnectDeviceIfPresent(onLog)) {
+                        if (ctx.twoFactorKey.isNotBlank()) return
+                        continue
+                    }
+                    if (ctx.twoFactorKey.isNotBlank() && waitForElement(otpScreenTargets, 160L) != null) {
                         return
                     }
 
@@ -2615,9 +2681,15 @@ class WebViewAutomationEngine(
                     if (extracted != null) {
                         ctx.twoFactorKey = extracted
                         onLog("Extracted 2FA Secret Key: $extracted", false)
-                        runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 2000L) }
+                        runCatching {
+                            clickElement(listOf("Enter code", "Next", "Continue", "button[type=\"submit\"]"), 2200L)
+                        }
                         waitTick(450L)
-                        if (waitForElement(codeInputTargets, 2200L) != null) return
+                        if (isConnectDeviceScreen()) {
+                            handleConnectDeviceIfPresent(onLog)
+                            return
+                        }
+                        if (waitForElement(otpScreenTargets, 1800L) != null) return
                         continue
                     }
 
@@ -2652,7 +2724,6 @@ class WebViewAutomationEngine(
                             waitTick(450L)
                             continue
                         }
-                        // Might be an interactive row rather than a radio button
                         runCatching { clickElement(listOf("Authentication app", "Set up authentication app"), 1400L) }
                         waitTick(400L)
                         continue
@@ -2708,6 +2779,8 @@ class WebViewAutomationEngine(
                     "Backup codes"
                 )
                 val codeInputSelectors = listOf(
+                    "input[aria-label*=\"Enter code\" i]",
+                    "input[placeholder*=\"Enter code\" i]",
                     "input[autocomplete=\"one-time-code\"]",
                     "input[maxlength=\"6\"]",
                     "input[maxlength=\"1\"]",
@@ -2719,11 +2792,12 @@ class WebViewAutomationEngine(
                     "input[type=\"number\"]",
                     "input[type=\"text\"]"
                 )
-                val deadline = System.currentTimeMillis() + 35_000L
+                val deadline = System.currentTimeMillis() + 40_000L
                 var lastSubmittedTotp = ""
+                var submittedOnce = false
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(doneTargets, 180L) != null) {
+                    if (waitForElement(doneTargets, 160L) != null) {
                         ctx.twoFactorEnabled = true
                         val finishBtn = waitForElement(listOf("Done", "Finish", "Close"), 250L)
                         if (finishBtn != null) {
@@ -2732,6 +2806,18 @@ class WebViewAutomationEngine(
                         }
                         onLog("Authentication app 2FA turned ON (Key: $secret).", false)
                         return
+                    }
+
+                    // Handle Connect device ("Name this device" -> "Rs marketing" -> Next) BEFORE OTP screen
+                    if (handleConnectDeviceIfPresent(onLog)) {
+                        continue
+                    }
+
+                    // If still on QR/Key screen, tap "Enter code" button
+                    if (waitForElement(listOf("Copy key", "Copy and enter 6-digit code", "Scan this QR code"), 140L) != null) {
+                        runCatching { clickElement(listOf("Enter code", "Next", "Continue", "button[type=\"submit\"]"), 1800L) }
+                        waitTick(450L)
+                        continue
                     }
 
                     if (waitForElement(listOf("Check the code", "Invalid code", "didn't match", "doesn't match", "incorrect"), 140L) != null) {
@@ -2745,10 +2831,24 @@ class WebViewAutomationEngine(
                         continue
                     }
 
-                    val hasCodeInput = waitForElement(codeInputSelectors, 180L) != null
+                    val isGetYourCodeScreen = waitForElement(
+                        listOf("Get your code from your authentication app", "Enter the 6-digit code generated by your authentication app"),
+                        160L
+                    ) != null
+                    val hasCodeInput = !isConnectDeviceScreen() &&
+                        (isGetYourCodeScreen || waitForElement(codeInputSelectors, 150L) != null)
+
                     if (!hasCodeInput) {
-                        // Still on QR/key screen before code prompt or confirmation
-                        runCatching { clickElement(listOf("Next", "Continue", "Done", "Finish", "button[type=\"submit\"]"), 1200L) }
+                        if (submittedOnce &&
+                            getWebViewUrl().contains("two_factor", ignoreCase = true) &&
+                            waitForElement(listOf("Authentication app", "Text message"), 160L) != null &&
+                            waitForElement(listOf("Get your code", "Connect device", "Copy key"), 140L) == null
+                        ) {
+                            ctx.twoFactorEnabled = true
+                            onLog("Authentication app 2FA verified and active (Key: $secret).", false)
+                            return
+                        }
+                        runCatching { clickElement(listOf("Enter code", "Next", "Continue", "Done", "Finish", "button[type=\"submit\"]"), 1200L) }
                         waitTick(350L)
                         continue
                     }
@@ -2763,14 +2863,15 @@ class WebViewAutomationEngine(
                     if (totp != lastSubmittedTotp) {
                         fillOtpCode(totp)
                         lastSubmittedTotp = totp
+                        submittedOnce = true
                         onLog("Entered 2FA TOTP code: $totp", false)
                         runCatching {
-                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done", "button[type=\"submit\"]"), 1800L)
+                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done", "button[type=\"submit\"]"), 2000L)
                         }
                         waitTick(650L)
                     } else {
                         runCatching {
-                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done"), 900L)
+                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done"), 1000L)
                         }
                         waitTick(350L)
                     }

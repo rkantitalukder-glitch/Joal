@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,14 +29,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -46,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -117,6 +124,8 @@ fun RunnerScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var hudExpanded by remember { mutableStateOf(true) }
     var logsExpanded by remember { mutableStateOf(true) }
+    var showCountryPicker by remember { mutableStateOf(false) }
+    var countrySearch by remember { mutableStateOf("") }
     val logListState = rememberLazyListState()
 
     LaunchedEffect(logs.size) {
@@ -269,23 +278,52 @@ fun RunnerScreen(
                                 .testTag("runner_password_input")
                         )
 
+                        val orderedCountries = remember(selectedCountry) {
+                            listOf(selectedCountry) + Country2Fa.entries.filter { it != selectedCountry }
+                        }
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Country2Fa.entries.forEach { country ->
-                                FilterChip(
-                                    selected = selectedCountry == country,
-                                    onClick = { if (!isRunning) onCountryChange(country) },
-                                    enabled = !isRunning,
-                                    label = { Text("${country.code} ${country.dialCode}") },
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .testTag("country_chip_${country.code.lowercase()}")
-                                )
+                            AssistChip(
+                                onClick = {
+                                    if (!isRunning) {
+                                        countrySearch = ""
+                                        showCountryPicker = true
+                                    }
+                                },
+                                enabled = !isRunning,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = "All countries",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("All (${Country2Fa.entries.size})") },
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("open_country_picker_button")
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                orderedCountries.forEach { country ->
+                                    FilterChip(
+                                        selected = selectedCountry == country,
+                                        onClick = { if (!isRunning) onCountryChange(country) },
+                                        enabled = !isRunning,
+                                        label = { Text("${country.code} ${country.dialCode}") },
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .testTag("country_chip_${country.code.lowercase()}")
+                                    )
+                                }
                             }
                         }
 
@@ -492,5 +530,98 @@ fun RunnerScreen(
                 }
             }
         }
+    }
+
+    if (showCountryPicker) {
+        val filteredCountries = remember(countrySearch) {
+            val q = countrySearch.trim().lowercase()
+            if (q.isBlank()) {
+                Country2Fa.entries
+            } else {
+                Country2Fa.entries.filter {
+                    it.displayName.lowercase().contains(q) ||
+                        it.code.lowercase().contains(q) ||
+                        it.dialCode.contains(q)
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showCountryPicker = false },
+            title = { Text("Select 2FA Country (${Country2Fa.entries.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = countrySearch,
+                        onValueChange = { countrySearch = it },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
+                        },
+                        placeholder = { Text("Search country or code (+91, UK...)") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("country_search_input")
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredCountries, key = { it.code }) { country ->
+                            val isSelected = country == selectedCountry
+                            Surface(
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onCountryChange(country)
+                                        showCountryPicker = false
+                                    }
+                                    .testTag("country_dialog_item_${country.code.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${country.displayName} (${country.code})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = country.dialCode,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCountryPicker = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
