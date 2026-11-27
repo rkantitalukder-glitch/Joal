@@ -2172,6 +2172,53 @@ class WebViewAutomationEngine(
         when (step) {
             AutomationStep.IDLE, AutomationStep.STARTING -> Unit
 
+            AutomationStep.OPEN_META,
+            AutomationStep.CLICK_LOGIN,
+            AutomationStep.CLICK_MOBILE_OPTION,
+            AutomationStep.FILL_EMAIL,
+            AutomationStep.CLICK_CONTINUE_META,
+            AutomationStep.FILL_DOB_PASSWORD,
+            AutomationStep.CLICK_CONTINUE_META2,
+            AutomationStep.FILL_USERNAME,
+            AutomationStep.CLICK_CONTINUE_META3,
+            AutomationStep.CONFIRM_ACCOUNT_CHECK -> runMetaSignupStep(step, ctx, onLog)
+
+            AutomationStep.OPEN_MUSE,
+            AutomationStep.FILL_MUSE_EMAIL,
+            AutomationStep.CLICK_CONTINUE_MUSE,
+            AutomationStep.FILL_MUSE_CODE,
+            AutomationStep.WAITLIST_CHECK -> runMuseStep(step, ctx, onLog)
+
+            AutomationStep.OPEN_2FA_URL,
+            AutomationStep.CLICK_GET_STARTED,
+            AutomationStep.CLICK_SMS_WHATSAPP,
+            AutomationStep.CLICK_CONTINUE_2FA,
+            AutomationStep.FILL_PHONE_2FA,
+            AutomationStep.CLICK_NEXT_2FA -> runSms2FaStep(step, ctx, onLog)
+
+            AutomationStep.OPEN_CONTACT_POINTS,
+            AutomationStep.CLICK_ADD_CONTACT,
+            AutomationStep.CLICK_ADD_MOBILE,
+            AutomationStep.FILL_PHONE_CONTACT -> runContactMobileStep(step, ctx, onLog)
+
+            AutomationStep.SETUP_AUTH_APP_2FA,
+            AutomationStep.VERIFY_AUTH_APP_2FA -> runAuthApp2FaStep(step, ctx, onLog)
+
+            AutomationStep.CLICK_EMAIL_CONTACT,
+            AutomationStep.CLICK_DELETE_EMAIL_OPTION,
+            AutomationStep.CONFIRM_DELETE_EMAIL,
+            AutomationStep.RELOGIN_AFTER_DELETE,
+            AutomationStep.SAVE_CREDENTIALS,
+            AutomationStep.CLEAR_AND_NEXT -> runEmailDeleteAndSaveStep(step, ctx, onLog, onAccountCompleted)
+        }
+    }
+
+    private suspend fun runMetaSignupStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        when (step) {
             AutomationStep.OPEN_META -> {
                 wipeSessionAndCookies()
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
@@ -2396,6 +2443,16 @@ class WebViewAutomationEngine(
                 onLog("Meta account created successfully.", false)
             }
 
+            else -> Unit
+        }
+    }
+
+    private suspend fun runMuseStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        when (step) {
             AutomationStep.OPEN_MUSE -> {
                 onLog("Opening https://muse.ai/#weblink ...", false)
                 navigateAndWait("https://muse.ai/#weblink", 550L)
@@ -2528,24 +2585,61 @@ class WebViewAutomationEngine(
                 onLog("Muse waitlist reached.", false)
             }
 
+            else -> Unit
+        }
+    }
+
+    private suspend fun runSms2FaStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        when (step) {
             AutomationStep.OPEN_2FA_URL -> {
                 onLog("Opening Accounts Center 2FA...", false)
                 navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 550L)
             }
 
             AutomationStep.CLICK_GET_STARTED -> {
-                val methodTargets = listOf(
+                val smsMethodTargets = listOf(
                     "Text message (SMS) or WhatsApp",
                     "Text message (SMS)",
-                    "SMS or WhatsApp",
-                    "Text message",
-                    "Authentication app"
+                    "SMS or WhatsApp"
+                )
+                val qrScreenTargets = listOf(
+                    "Scan this barcode/QR code",
+                    "barcode/QR code",
+                    "Scan this QR code",
+                    "Copy key",
+                    "Duo Mobile or Google Authenticator",
+                    "Set up via third-party app",
+                    "Instructions for setup",
+                    "Connect device",
+                    "Get your code from your authentication app"
+                )
+                val phoneTargets = listOf(
+                    "input[type=\"tel\"]",
+                    "input[name*=\"phone\" i]",
+                    "input[name*=\"mobile\" i]",
+                    "Enter your phone number",
+                    "Add a phone number"
                 )
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
-                    if (waitForElement(methodTargets, 220L) != null) {
+                    if (waitForElement(smsMethodTargets + phoneTargets, 220L) != null) {
                         return
+                    }
+                    if (waitForElement(qrScreenTargets, 160L) != null) {
+                        onLog("Detected Authenticator QR screen during Get Started; returning to 2FA methods...", false)
+                        val backed = runCatching {
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L)
+                        }.isSuccess
+                        if (!backed) {
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                        }
+                        waitTick(450L)
+                        continue
                     }
                     if (waitForElement(listOf("input[type=\"password\"]", "Enter your password", "Re-enter your password"), 180L) != null) {
                         if (fillPasswordFieldIfVisible()) {
@@ -2554,13 +2648,10 @@ class WebViewAutomationEngine(
                             continue
                         }
                     }
-                    val startBtn = waitForElement(
-                        listOf("Get started", "Set up two-factor authentication"),
-                        180L
-                    )
+                    val startBtn = waitForElement(listOf("Get started"), 180L)
                     if (startBtn != null) {
-                        runCatching { clickElement(listOf(startBtn, "Get started", "Continue"), 1800L) }
-                        waitTick(450L)
+                        runCatching { clickElement(listOf("Get started"), 1800L) }
+                        waitTick(500L)
                         continue
                     }
                     val accountCardTargets = listOfNotNull(
@@ -2571,20 +2662,60 @@ class WebViewAutomationEngine(
                     val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 180L) else null
                     if (card != null) {
                         runCatching { clickElement(listOf(card), 1500L) }
-                        waitTick(450L)
+                        waitTick(500L)
                         continue
                     }
-                    waitTick(200L)
+                    waitTick(220L)
                 }
                 throw IllegalStateException("Get started button not found on 2FA")
             }
 
             AutomationStep.CLICK_SMS_WHATSAPP -> {
+                val phoneTargets = listOf(
+                    "input[type=\"tel\"]",
+                    "input[name*=\"phone\" i]",
+                    "input[name*=\"mobile\" i]",
+                    "Enter your phone number",
+                    "Add a phone number"
+                )
+                val qrScreenTargets = listOf(
+                    "Scan this barcode/QR code",
+                    "barcode/QR code",
+                    "Scan this QR code",
+                    "Copy key",
+                    "Duo Mobile or Google Authenticator",
+                    "Set up via third-party app",
+                    "Instructions for setup",
+                    "Connect device",
+                    "Get your code from your authentication app"
+                )
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 var selected = false
                 var tapTry = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
+                    if (waitForElement(phoneTargets, 180L) != null) {
+                        selected = true
+                        break
+                    }
+                    if (waitForElement(qrScreenTargets, 160L) != null) {
+                        onLog("Detected Authenticator App screen; going back to select SMS / WhatsApp...", false)
+                        val backed = runCatching {
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L)
+                        }.isSuccess
+                        if (!backed) {
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                        }
+                        waitTick(450L)
+                        continue
+                    }
+                    if (waitForElement(listOf("Get started"), 150L) != null &&
+                        waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 140L) == null
+                    ) {
+                        runCatching { clickElement(listOf("Get started"), 1500L) }
+                        waitTick(450L)
+                        continue
+                    }
                     if (isSms2FaSelected() && !isAuthApp2FaSelected()) {
                         selected = true
                         break
@@ -2593,11 +2724,11 @@ class WebViewAutomationEngine(
                     if (res?.optBoolean("clicked") == true) {
                         tapTry++
                         waitTick(220L)
-                        if (isSms2FaSelected() && !isAuthApp2FaSelected()) {
+                        if (waitForElement(phoneTargets, 160L) != null || (isSms2FaSelected() && !isAuthApp2FaSelected())) {
                             selected = true
                             break
                         }
-                        if (tapTry >= 2) {
+                        if (tapTry >= 1) {
                             val cx = res.optDouble("cx", -1.0)
                             val cy = res.optDouble("cy", -1.0)
                             val iw = res.optDouble("iw", 0.0)
@@ -2605,7 +2736,7 @@ class WebViewAutomationEngine(
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
                                 waitTick(250L)
-                                if (isSms2FaSelected() && !isAuthApp2FaSelected()) {
+                                if (waitForElement(phoneTargets, 160L) != null || (isSms2FaSelected() && !isAuthApp2FaSelected())) {
                                     selected = true
                                     break
                                 }
@@ -2622,16 +2753,28 @@ class WebViewAutomationEngine(
 
             AutomationStep.CLICK_CONTINUE_2FA -> {
                 val phoneTargets = listOf("input[type=\"tel\"]", "input[name*=\"phone\" i]", "input[name*=\"mobile\" i]", "Enter your phone number", "Add a phone number")
-                val authAppTargets = listOf("Scan this QR code", "Copy key", "Set up via third-party app", "Instructions for setup", "Connect device")
+                val authAppTargets = listOf(
+                    "Scan this barcode/QR code",
+                    "barcode/QR code",
+                    "Scan this QR code",
+                    "Copy key",
+                    "Duo Mobile or Google Authenticator",
+                    "Set up via third-party app",
+                    "Instructions for setup",
+                    "Connect device",
+                    "Get your code from your authentication app"
+                )
                 val deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(phoneTargets, 220L) != null) return
                     if (waitForElement(authAppTargets, 160L) != null) {
                         onLog("Detected Authenticator App screen; going back to select SMS/WhatsApp...", false)
-                        runCatching { clickElement(listOf("Back", "[aria-label*=\"Back\" i]"), 1200L) }
-                            .onFailure { navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L) }
-                        waitTick(400L)
+                        val backed = runCatching { clickElement(listOf("[aria-label*=\"Back\" i]", "Back"), 1200L) }.isSuccess
+                        if (!backed) {
+                            navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 600L)
+                        }
+                        waitTick(450L)
                         selectSms2FaOption()
                         waitTick(220L)
                         continue
@@ -2641,13 +2784,26 @@ class WebViewAutomationEngine(
                         waitTick(450L)
                         continue
                     }
-                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 160L) != null &&
-                        !isSms2FaSelected()
-                    ) {
-                        selectSms2FaOption()
-                        waitTick(220L)
+                    if (waitForElement(listOf("Text message (SMS) or WhatsApp", "Text message (SMS)", "SMS or WhatsApp"), 160L) != null) {
+                        if (!isSms2FaSelected() || isAuthApp2FaSelected()) {
+                            val selRes = selectSms2FaOption()
+                            waitTick(220L)
+                            if ((!isSms2FaSelected() || isAuthApp2FaSelected()) && selRes != null) {
+                                val cx = selRes.optDouble("cx", -1.0)
+                                val cy = selRes.optDouble("cy", -1.0)
+                                val iw = selRes.optDouble("iw", 0.0)
+                                val ih = selRes.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                    waitTick(220L)
+                                }
+                            }
+                            if (!isSms2FaSelected() || isAuthApp2FaSelected()) {
+                                continue
+                            }
+                        }
                     }
-                    runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1800L) }
+                    runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1800L) }
                     waitTick(500L)
                 }
                 throw IllegalStateException("2FA phone screen did not load")
@@ -2704,6 +2860,16 @@ class WebViewAutomationEngine(
                 }
             }
 
+            else -> Unit
+        }
+    }
+
+    private suspend fun runContactMobileStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        when (step) {
             AutomationStep.OPEN_CONTACT_POINTS -> {
                 onLog("Opening Contact Info...", false)
                 navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 600L)
@@ -2787,6 +2953,16 @@ class WebViewAutomationEngine(
                 onLog("Added mobile number to Contact Info.", false)
             }
 
+            else -> Unit
+        }
+    }
+
+    private suspend fun runAuthApp2FaStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        when (step) {
             AutomationStep.SETUP_AUTH_APP_2FA -> {
                 if (ctx.twoFactorEnabled && ctx.twoFactorKey.isNotBlank()) return
                 if (!getWebViewUrl().contains("two_factor", ignoreCase = true)) {
@@ -3043,6 +3219,17 @@ class WebViewAutomationEngine(
                 throw IllegalStateException("Timed out waiting for Authentication app 2FA confirmation")
             }
 
+            else -> Unit
+        }
+    }
+
+    private suspend fun runEmailDeleteAndSaveStep(
+        step: AutomationStep,
+        ctx: CycleContext,
+        onLog: (String, Boolean) -> Unit,
+        onAccountCompleted: suspend (SavedAccountRecord) -> Unit
+    ) {
+        when (step) {
             AutomationStep.CLICK_EMAIL_CONTACT -> {
                 if (ctx.email.isBlank()) return
                 val url = getWebViewUrl()
@@ -3344,6 +3531,8 @@ class WebViewAutomationEngine(
                 onLog("Cycle finished. Cooling down ${cooldown / 1000}s before next run...", false)
                 waitTick(cooldown)
             }
+
+            else -> Unit
         }
     }
 }
