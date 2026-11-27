@@ -560,6 +560,16 @@ class WebViewAutomationEngine(
                   var isEnabled = function(node) {
                     return !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !(node.closest && node.closest('[aria-disabled="true"]'));
                   };
+                  var isOnTop = function(n) {
+                    var r = n.getBoundingClientRect();
+                    var cx = r.left + r.width / 2;
+                    var cy = r.top + r.height / 2;
+                    if (cx <= 0 || cy <= 0 || cx >= window.innerWidth || cy >= window.innerHeight) return true;
+                    var doc = n.ownerDocument || document;
+                    var topEl = doc.elementFromPoint(cx, cy);
+                    if (!topEl) return true;
+                    return n === topEl || n.contains(topEl) || topEl.contains(n);
+                  };
                   var getLabel = function(node) {
                     return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
                       .replace(/\s+/g, ' ').trim().toLowerCase();
@@ -567,6 +577,9 @@ class WebViewAutomationEngine(
                   var pickSmallest = function(list) {
                     if (!list || list.length === 0) return null;
                     return list.slice().sort(function(a, b) {
+                      var aTop = isOnTop(a) ? 0 : 1;
+                      var bTop = isOnTop(b) ? 0 : 1;
+                      if (aTop !== bTop) return aTop - bTop;
                       var la = getLabel(a).length;
                       var lb = getLabel(b).length;
                       if (la !== lb) return la - lb;
@@ -575,7 +588,8 @@ class WebViewAutomationEngine(
                       return (ra.width * ra.height) - (rb.width * rb.height);
                     })[0];
                   };
-                  var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [aria-haspopup], input[type="button"], input[type="submit"], input[type="radio"], input[type="checkbox"], [tabindex="0"]';
+                  var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [aria-haspopup], input[type="button"], input[type="submit"], input[type="radio"], input[type="checkbox"], [tabindex="0"]';
+                  var clickableClosest = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [tabindex="0"], input[type="button"], input[type="submit"], input[type="radio"]';
                   var interactive = queryDeep(interactiveQuery).filter(function(n) { return isVisible(n) && isEnabled(n); });
                   var el = null;
                   // Pass 1: exact selector or exact interactive label across all targets
@@ -611,7 +625,7 @@ class WebViewAutomationEngine(
                     var fbInc = fb.filter(function(n) { return getLabel(n).includes(n3); });
                     var hit = pickSmallest(fbExact) || pickSmallest(fbInc);
                     if (hit) {
-                      var ancestor = hit.closest('a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="radio"]');
+                      var ancestor = hit.closest(clickableClosest);
                       if (ancestor && isVisible(ancestor) && isEnabled(ancestor)) {
                         el = ancestor;
                         break;
@@ -619,7 +633,7 @@ class WebViewAutomationEngine(
                     }
                   }
                   if (!el) return JSON.stringify({ ok: false, error: 'Element not found: ' + targetList.join(' | ') });
-                  var clickable = el.closest('a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="radio"]') || el;
+                  var clickable = el.closest(clickableClosest) || el;
                   if (clickable.tagName === 'A' && clickable.getAttribute('target') === '_blank') {
                     clickable.setAttribute('target', '_self');
                   }
@@ -629,16 +643,20 @@ class WebViewAutomationEngine(
                   var cx = r.left + r.width / 2;
                   var cy = r.top + r.height / 2;
                   var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
-                  try { clickable.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch(e) {}
+                  try { clickable.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                   clickable.dispatchEvent(new MouseEvent('mousedown', opts));
-                  try { clickable.dispatchEvent(new PointerEvent('pointerup', opts)); } catch(e) {}
+                  try { clickable.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                   clickable.dispatchEvent(new MouseEvent('mouseup', opts));
                   clickable.click();
                   return JSON.stringify({
                     ok: true,
                     tag: clickable.tagName || '',
                     text: (clickable.innerText || clickable.textContent || '').trim().slice(0, 60),
-                    href: clickable.href || clickable.getAttribute('href') || ''
+                    href: clickable.href || clickable.getAttribute('href') || '',
+                    cx: cx,
+                    cy: cy,
+                    iw: window.innerWidth,
+                    ih: window.innerHeight
                   });
                 })();
                 """.trimIndent()
@@ -2771,6 +2789,9 @@ class WebViewAutomationEngine(
                     throw IllegalStateException("Missing 2FA secret key before verification")
                 }
                 val doneTargets = listOf(
+                    "The authentication app security method is ON",
+                    "authentication app security method is on",
+                    "security method is on",
                     "Two-factor authentication is on",
                     "Two-factor authentication is now on",
                     "You're all set",
@@ -2799,7 +2820,7 @@ class WebViewAutomationEngine(
                     checkNotStopped()
                     if (waitForElement(doneTargets, 160L) != null) {
                         ctx.twoFactorEnabled = true
-                        val finishBtn = waitForElement(listOf("Done", "Finish", "Close"), 250L)
+                        val finishBtn = waitForElement(listOf("Done", "Finish"), 220L)
                         if (finishBtn != null) {
                             runCatching { clickElement(listOf(finishBtn), 1400L) }
                             waitTick(300L)
@@ -2839,9 +2860,10 @@ class WebViewAutomationEngine(
                         (isGetYourCodeScreen || waitForElement(codeInputSelectors, 150L) != null)
 
                     if (!hasCodeInput) {
+                        val curUrl = getWebViewUrl()
                         if (submittedOnce &&
-                            getWebViewUrl().contains("two_factor", ignoreCase = true) &&
-                            waitForElement(listOf("Authentication app", "Text message"), 160L) != null &&
+                            (curUrl.contains("password_and_security", ignoreCase = true) || curUrl.contains("two_factor", ignoreCase = true)) &&
+                            waitForElement(listOf("Login and security", "Contact info", "Two-factor authentication", "Authentication app", "Text message"), 160L) != null &&
                             waitForElement(listOf("Get your code", "Connect device", "Copy key"), 140L) == null
                         ) {
                             ctx.twoFactorEnabled = true
@@ -2887,20 +2909,64 @@ class WebViewAutomationEngine(
                 ) {
                     navigateAndWait("https://accountscenter.meta.com/personal_info/contact_points", 550L)
                 }
-                val matched = waitForElement(listOf(ctx.email, ctx.email.lowercase(), "@"), POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("Email entry not found on Contact info")
-                clickElement(listOf(matched))
-                waitTick(250L)
+                val emailTargets = listOf(ctx.email, ctx.email.lowercase(), "${ctx.email.substringBefore("@")}@", "@")
+                val deleteTargets = listOf("Delete email", "Delete email address", "Remove email", "Remove email address")
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                var tapTries = 0
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(deleteTargets, 160L) != null) return
+                    val matched = waitForElement(emailTargets, 350L)
+                    if (matched != null) {
+                        val res = runCatching { clickElement(listOf(matched), 1800L) }.getOrNull()
+                        tapTries++
+                        if (tapTries >= 2 && res != null) {
+                            val cx = res.optDouble("cx", -1.0)
+                            val cy = res.optDouble("cy", -1.0)
+                            val iw = res.optDouble("iw", 0.0)
+                            val ih = res.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            }
+                        }
+                        waitTick(350L)
+                        if (waitForElement(deleteTargets, 1200L) != null) return
+                    } else {
+                        waitTick(200L)
+                    }
+                }
+                throw IllegalStateException("Email entry not found on Contact info")
             }
 
             AutomationStep.CLICK_DELETE_EMAIL_OPTION -> {
                 if (ctx.email.isBlank()) return
-                val matched = waitForElement(
-                    listOf("Delete email", "Delete email address", "Remove email", "Remove email address"),
-                    POLL_ELEMENT_MS
-                ) ?: throw IllegalStateException("Delete email option not found")
-                clickElement(listOf(matched))
-                waitTick(250L)
+                val deleteTargets = listOf("Delete email", "Delete email address", "Remove email", "Remove email address")
+                val confirmModalTargets = listOf("Delete email address?", "You'll no longer be able to use this email", "input[type=\"password\"]")
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                var tapTries = 0
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(confirmModalTargets, 160L) != null) return
+                    val matched = waitForElement(deleteTargets, 350L)
+                    if (matched != null) {
+                        val res = runCatching { clickElement(listOf(matched), 1800L) }.getOrNull()
+                        tapTries++
+                        if (tapTries >= 2 && res != null) {
+                            val cx = res.optDouble("cx", -1.0)
+                            val cy = res.optDouble("cy", -1.0)
+                            val iw = res.optDouble("iw", 0.0)
+                            val ih = res.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            }
+                        }
+                        waitTick(350L)
+                        if (waitForElement(confirmModalTargets, 1200L) != null) return
+                    } else {
+                        waitTick(200L)
+                    }
+                }
+                throw IllegalStateException("Delete email option not found")
             }
 
             AutomationStep.CONFIRM_DELETE_EMAIL -> {
