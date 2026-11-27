@@ -50,9 +50,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Brush
 import com.example.R
 import com.example.model.TelegramChannelConfig
 import com.example.ui.components.TelegramChannelCard
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
 
 @Composable
 fun LicenseGateScreen(
@@ -78,7 +84,7 @@ fun LicenseGateScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(Brush.verticalGradient(listOf(MidnightBg, MidnightDeep)))
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -122,21 +128,34 @@ fun LicenseGateScreen(
                 }
             }
 
+            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
+                TelegramChannelCard(
+                    config = telegramConfig,
+                    hasJoined = hasJoinedTelegram,
+                    isAdmin = isAdmin,
+                    onChannelOpened = onTelegramOpened,
+                    onConfigureInAdmin = if (isAdmin) (onOpenAdminTelegramSetup ?: onOpenAdminPanel) else null,
+                    compact = true
+                )
+            }
+
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = MidnightSurface
                 ),
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                        MidnightOutline.copy(alpha = 0.8f),
                         RoundedCornerShape(20.dp)
                     )
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier
+                        .background(Brush.verticalGradient(listOf(MidnightSurfaceElevated, MidnightSurface)))
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
@@ -146,9 +165,15 @@ fun LicenseGateScreen(
                     )
 
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MidnightDeep.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MidnightOutline.copy(alpha = 0.55f),
+                                RoundedCornerShape(12.dp)
+                            )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -192,10 +217,12 @@ fun LicenseGateScreen(
                         onValueChange = { keyInput = it.uppercase() },
                         label = { Text("License Key") },
                         placeholder = { Text(stringResource(R.string.license_key_hint)) },
+                        shape = RoundedCornerShape(14.dp),
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Key,
-                                contentDescription = null
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         },
                         singleLine = true,
@@ -250,16 +277,6 @@ fun LicenseGateScreen(
                         }
                     }
                 }
-            }
-
-            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
-                TelegramChannelCard(
-                    config = telegramConfig,
-                    hasJoined = hasJoinedTelegram,
-                    isAdmin = isAdmin,
-                    onChannelOpened = onTelegramOpened,
-                    onConfigureInAdmin = if (isAdmin) (onOpenAdminTelegramSetup ?: onOpenAdminPanel) else null
-                )
             }
 
             if (isAdmin) {

@@ -59,12 +59,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Brush
 import com.example.model.LicensePlan
 import com.example.model.LicenseRecord
 import com.example.model.TelegramChannelConfig
 import com.example.model.UiState
 import com.example.ui.components.AdminTelegramConfigCard
 import com.example.ui.components.TelegramChannelCard
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
 
 private enum class AdminSection { KEYS, TELEGRAM }
 
@@ -102,7 +108,7 @@ fun AdminKeysScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Brush.verticalGradient(listOf(MidnightBg, MidnightDeep))),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -223,18 +229,20 @@ fun AdminKeysScreen(
             } else {
                 // Generator Card
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = MidnightSurface),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                        MidnightOutline.copy(alpha = 0.75f),
                         RoundedCornerShape(18.dp)
                     )
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .background(Brush.verticalGradient(listOf(MidnightSurfaceElevated, MidnightSurface)))
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(

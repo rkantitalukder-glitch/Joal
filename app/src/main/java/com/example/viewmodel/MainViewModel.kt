@@ -297,11 +297,6 @@ class MainViewModel(
 
     fun startAutomation(passwordInput: String, country: Country2Fa) {
         if (_isRunning.value) return
-        val tg = telegramConfig.value
-        if (tg.requireJoinBeforeRun && tg.hasConfiguredChannel() && !hasJoinedTelegramChannel.value) {
-            appendLog("Please join the Telegram channel before starting automation.", isError = true)
-            return
-        }
         val cleanPwd = passwordInput.trim()
         if (cleanPwd.length < 6) {
             appendLog("Password must be at least 6 characters before starting.", isError = true)

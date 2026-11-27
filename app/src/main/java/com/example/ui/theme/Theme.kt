@@ -26,7 +26,13 @@ private val AutoTaskDarkColorScheme = darkColorScheme(
     onSurface = TextPrimary,
     surfaceVariant = MidnightSurfaceVariant,
     onSurfaceVariant = TextSecondary,
+    surfaceContainerLowest = MidnightDeep,
+    surfaceContainerLow = MidnightBg,
+    surfaceContainer = MidnightSurface,
+    surfaceContainerHigh = MidnightSurfaceElevated,
+    surfaceContainerHighest = MidnightSurfaceVariant,
     outline = MidnightOutline,
+    outlineVariant = MidnightOutline.copy(alpha = 0.5f),
     error = CrimsonError,
     errorContainer = CrimsonContainer,
     onErrorContainer = CrimsonOnContainer

@@ -62,6 +62,11 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -107,8 +112,8 @@ fun AuthScreen(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surface
+                        MidnightBg,
+                        MidnightDeep
                     )
                 )
             )
@@ -125,12 +130,17 @@ fun AuthScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(88.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .size(92.dp)
+                    .clip(RoundedCornerShape(26.dp))
                     .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(24.dp)
+                        width = 1.5.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(26.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -160,19 +170,21 @@ fun AuthScreen(
 
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                    containerColor = MidnightSurface
                 ),
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        MidnightOutline.copy(alpha = 0.75f),
                         RoundedCornerShape(20.dp)
                     )
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier
+                        .background(Brush.verticalGradient(listOf(MidnightSurfaceElevated, MidnightSurface)))
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeatureRow(

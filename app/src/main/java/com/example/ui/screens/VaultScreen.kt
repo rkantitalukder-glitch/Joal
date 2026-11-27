@@ -55,6 +55,13 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.export.XlsxExporter
 import com.example.model.SavedAccountRecord
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 
 @Composable
 fun VaultScreen(
@@ -87,7 +94,7 @@ fun VaultScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Brush.verticalGradient(listOf(MidnightBg, MidnightDeep))),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -105,12 +112,29 @@ fun VaultScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Saved Accounts Vault",
-                        style = MaterialTheme.typography.headlineMedium
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
                         text = "${accounts.size} account(s) stored locally",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                        RoundedCornerShape(10.dp)
+                    )
+                ) {
+                    Text(
+                        text = "${accounts.size} Saved",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -122,7 +146,7 @@ fun VaultScreen(
                 Button(
                     onClick = { exportLauncher.launch("meta_ai_accounts.xlsx") },
                     enabled = accounts.isNotEmpty(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -134,7 +158,10 @@ fun VaultScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.export_xlsx))
+                    Text(
+                        text = stringResource(R.string.export_xlsx),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
                 }
 
                 OutlinedButton(
@@ -143,7 +170,7 @@ fun VaultScreen(
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("clear_vault_button")
@@ -162,7 +189,13 @@ fun VaultScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            RoundedCornerShape(12.dp)
+                        )
                 ) {
                     Text(
                         text = statusNotice!!,
@@ -208,22 +241,29 @@ fun VaultScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(accounts) { idx, acc ->
+                        val cardShape = RoundedCornerShape(16.dp)
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surface
+                                containerColor = MidnightSurface
                             ),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = cardShape,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(cardShape)
                                 .border(
                                     1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                    RoundedCornerShape(16.dp)
+                                    MidnightOutline.copy(alpha = 0.75f),
+                                    cardShape
                                 )
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(MidnightSurfaceElevated, MidnightSurface)
+                                        )
+                                    )
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -242,7 +282,7 @@ fun VaultScreen(
                                         ) {
                                             Text(
                                                 text = acc.country,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
@@ -287,7 +327,8 @@ fun VaultScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy account credentials"
+                                        contentDescription = "Copy account credentials",
+                                        tint = MaterialTheme.colorScheme.tertiary
                                     )
                                 }
                             }

@@ -5,6 +5,11 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,11 +32,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -41,14 +46,18 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,10 +70,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,8 +88,12 @@ import com.example.model.AutomationLogEntry
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.TelegramChannelConfig
-import com.example.ui.components.TelegramChannelCard
-import com.example.ui.components.openTelegramChannel
+import com.example.ui.components.TopTelegramChannelBar
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
 
 @Composable
 fun RunnerScreen(
@@ -102,10 +116,6 @@ fun RunnerScreen(
     onWipeSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val requiresTelegramJoin = telegramConfig.requireJoinBeforeRun &&
-        telegramConfig.hasConfiguredChannel() &&
-        !hasJoinedTelegram
     var mountedWebView by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -127,6 +137,17 @@ fun RunnerScreen(
     var countrySearch by remember { mutableStateOf("") }
     val logListState = rememberLazyListState()
 
+    val pulseTransition = rememberInfiniteTransition(label = "runner_status_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
+
     val lastLogId = logs.lastOrNull()?.id
     LaunchedEffect(lastLogId, logsExpanded) {
         if (logsExpanded && logs.isNotEmpty()) {
@@ -137,23 +158,63 @@ fun RunnerScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    listOf(MidnightBg, MidnightDeep)
+                )
+            )
     ) {
-        // Collapsible Command HUD (mirrors Chrome extension popup.js + overlay.js)
+        // Top Telegram Channel Join Banner (always visible at top when configured, never blocks Start)
+        if (telegramConfig.hasConfiguredChannel()) {
+            TopTelegramChannelBar(
+                config = telegramConfig,
+                hasJoined = hasJoinedTelegram,
+                onChannelOpened = onTelegramOpened,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)
+            )
+        }
+
+        // Collapsible Premium Command Center HUD
+        val hudShape = RoundedCornerShape(18.dp)
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
+            color = Color.Transparent,
+            shape = hudShape,
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(
+                    start = 10.dp,
+                    end = 10.dp,
+                    top = if (telegramConfig.hasConfiguredChannel()) 2.dp else 8.dp,
+                    bottom = 4.dp
+                )
+                .clip(hudShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(MidnightSurfaceElevated, MidnightSurface)
+                    )
+                )
                 .border(
                     width = 1.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
-                ),
-            shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                    brush = if (isRunning) {
+                        Brush.horizontalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                            )
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            listOf(
+                                MidnightOutline.copy(alpha = 0.85f),
+                                MidnightOutline.copy(alpha = 0.5f)
+                            )
+                        )
+                    },
+                    shape = hudShape
+                )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
@@ -163,22 +224,41 @@ fun RunnerScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isRunning) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                        )
+                                    if (isRunning) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .alpha(if (isRunning) pulseAlpha else 1f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isRunning) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = currentStep.label,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -192,30 +272,18 @@ fun RunnerScreen(
                         }
                     }
 
-                    if (telegramConfig.hasConfiguredChannel()) {
-                        IconButton(
-                            onClick = {
-                                openTelegramChannel(context, telegramConfig) { openedUrl ->
-                                    onTelegramOpened(openedUrl)
-                                }
-                            },
-                            modifier = Modifier.testTag("runner_telegram_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Join Telegram channel",
-                                tint = Color(0xFF29B6F6)
-                            )
-                        }
-                    }
-
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(10.dp)
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                            RoundedCornerShape(10.dp)
+                        )
                     ) {
                         Text(
                             text = "Done: $completedCount",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
@@ -227,19 +295,10 @@ fun RunnerScreen(
                     ) {
                         Icon(
                             imageVector = if (hudExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (hudExpanded) "Collapse controls" else "Expand controls"
+                            contentDescription = if (hudExpanded) "Collapse controls" else "Expand controls",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-
-                if (requiresTelegramJoin) {
-                    TelegramChannelCard(
-                        config = telegramConfig,
-                        hasJoined = false,
-                        isAdmin = false,
-                        onChannelOpened = onTelegramOpened,
-                        compact = true
-                    )
                 }
 
                 AnimatedVisibility(visible = hudExpanded) {
@@ -253,6 +312,15 @@ fun RunnerScreen(
                             enabled = !isRunning,
                             label = { Text("Account Password (min 6 chars)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
                             visualTransformation = if (passwordVisible) {
                                 VisualTransformation.None
                             } else {
@@ -273,6 +341,12 @@ fun RunnerScreen(
                                     )
                                 }
                             },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MidnightDeep.copy(alpha = 0.55f),
+                                unfocusedContainerColor = MidnightDeep.copy(alpha = 0.35f),
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MidnightOutline
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("runner_password_input")
@@ -298,10 +372,20 @@ fun RunnerScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Public,
                                         contentDescription = "All countries",
+                                        tint = MaterialTheme.colorScheme.tertiary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
                                 label = { Text("All (${Country2Fa.entries.size})") },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MidnightDeep.copy(alpha = 0.65f),
+                                    labelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = AssistChipDefaults.assistChipBorder(
+                                    enabled = !isRunning,
+                                    borderColor = MidnightOutline
+                                ),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
                                     .testTag("open_country_picker_button")
@@ -312,11 +396,30 @@ fun RunnerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 items(orderedCountries, key = { it.code }) { country ->
+                                    val selected = selectedCountry == country
                                     FilterChip(
-                                        selected = selectedCountry == country,
+                                        selected = selected,
                                         onClick = { if (!isRunning) onCountryChange(country) },
                                         enabled = !isRunning,
-                                        label = { Text("${country.code} ${country.dialCode}") },
+                                        label = {
+                                            Text(
+                                                text = "${country.code} ${country.dialCode}",
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            containerColor = MidnightDeep.copy(alpha = 0.5f),
+                                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = !isRunning,
+                                            selected = selected,
+                                            borderColor = MidnightOutline,
+                                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                        ),
                                         modifier = Modifier
                                             .heightIn(min = 40.dp)
                                             .testTag("country_chip_${country.code.lowercase()}")
@@ -333,10 +436,6 @@ fun RunnerScreen(
                                 onClick = {
                                     if (isRunning) {
                                         onStop()
-                                    } else if (requiresTelegramJoin) {
-                                        openTelegramChannel(context, telegramConfig) { openedUrl ->
-                                            onTelegramOpened(openedUrl)
-                                        }
                                     } else {
                                         onStart(passwordText, selectedCountry)
                                     }
@@ -353,36 +452,37 @@ fun RunnerScreen(
                                         MaterialTheme.colorScheme.onPrimary
                                     }
                                 ),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag(if (isRunning) "runner_stop_button" else "runner_start_button")
                             ) {
                                 Icon(
-                                    imageVector = when {
-                                        isRunning -> Icons.Rounded.Stop
-                                        requiresTelegramJoin -> Icons.AutoMirrored.Rounded.Send
-                                        else -> Icons.Rounded.PlayArrow
-                                    },
+                                    imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = when {
-                                        isRunning -> stringResource(R.string.stop_task)
-                                        requiresTelegramJoin -> "Join Telegram"
-                                        else -> stringResource(R.string.start_task)
+                                    text = if (isRunning) {
+                                        stringResource(R.string.stop_task)
+                                    } else {
+                                        stringResource(R.string.start_task)
                                     },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
 
                             OutlinedButton(
                                 onClick = onWipeSession,
                                 enabled = !isRunning,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MidnightDeep.copy(alpha = 0.45f),
+                                    contentColor = MaterialTheme.colorScheme.tertiary
+                                ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("runner_wipe_button")
@@ -393,7 +493,10 @@ fun RunnerScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Wipe")
+                                Text(
+                                    text = "Wipe",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                )
                             }
                         }
                     }
@@ -402,18 +505,33 @@ fun RunnerScreen(
         }
 
         // Embedded WebView Viewport
+        val viewportShape = RoundedCornerShape(16.dp)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .clip(viewportShape)
                 .clipToBounds()
-                .background(MaterialTheme.colorScheme.background)
+                .background(MidnightDeep)
                 .border(
                     width = 1.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(14.dp)
+                    brush = if (isRunning) {
+                        Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                MidnightOutline.copy(alpha = 0.7f),
+                                MidnightOutline.copy(alpha = 0.35f)
+                            )
+                        )
+                    },
+                    shape = viewportShape
                 )
         ) {
             AndroidView(
@@ -422,7 +540,7 @@ fun RunnerScreen(
                         clipChildren = true
                         clipToPadding = true
                         clipToOutline = true
-                        setBackgroundColor(AndroidColor.parseColor("#070D1A"))
+                        setBackgroundColor(AndroidColor.parseColor("#030711"))
                         val wv = WebView(ctx).apply {
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -455,73 +573,97 @@ fun RunnerScreen(
 
         // Live Terminal Log Drawer
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            color = MidnightSurface,
+            tonalElevation = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MidnightOutline.copy(alpha = 0.55f)
+                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Terminal,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "LIVE EXECUTION LOG (${logs.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                    IconButton(
-                        onClick = { logsExpanded = !logsExpanded },
-                        modifier = Modifier.testTag("toggle_logs_button")
-                    ) {
-                        Icon(
-                            imageVector = if (logsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (logsExpanded) "Hide logs" else "Show logs"
-                        )
-                    }
-                }
-
-                AnimatedVisibility(visible = logsExpanded) {
-                    LazyColumn(
-                        state = logListState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(110.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.background)
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (logs.isEmpty()) {
-                            item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "LIVE EXECUTION LOG",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
                                 Text(
-                                    text = "Ready. Enter password, select 2FA country, and tap Start.",
+                                    text = "${logs.size}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
-                        } else {
-                            items(logs, key = { it.id }) { log ->
-                                Text(
-                                    text = "[${log.timestamp}] ${log.message}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (log.isError) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    }
+                        }
+                        IconButton(
+                            onClick = { logsExpanded = !logsExpanded },
+                            modifier = Modifier.testTag("toggle_logs_button")
+                        ) {
+                            Icon(
+                                imageVector = if (logsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (logsExpanded) "Hide logs" else "Show logs",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = logsExpanded) {
+                        LazyColumn(
+                            state = logListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(106.dp)
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MidnightDeep)
+                                .border(
+                                    width = 1.dp,
+                                    color = MidnightOutline.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (logs.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Ready. Enter password, select 2FA country, and tap Start.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                items(logs, key = { it.id }) { log ->
+                                    Text(
+                                        text = "[${log.timestamp}] ${log.message}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (log.isError) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onBackground
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -545,6 +687,7 @@ fun RunnerScreen(
         }
         AlertDialog(
             onDismissRequest = { showCountryPicker = false },
+            containerColor = MidnightSurface,
             title = { Text("Select 2FA Country (${Country2Fa.entries.size})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -552,6 +695,7 @@ fun RunnerScreen(
                         value = countrySearch,
                         onValueChange = { countrySearch = it },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         leadingIcon = {
                             Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
                         },
@@ -564,7 +708,7 @@ fun RunnerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(filteredCountries, key = { it.code }) { country ->
                             val isSelected = country == selectedCountry
@@ -572,11 +716,20 @@ fun RunnerScreen(
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.primaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                    MidnightSurfaceElevated
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                        } else {
+                                            MidnightOutline.copy(alpha = 0.45f)
+                                        },
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
                                     .clickable {
                                         onCountryChange(country)
                                         showCountryPicker = false

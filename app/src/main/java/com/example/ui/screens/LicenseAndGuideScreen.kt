@@ -37,10 +37,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Brush
 import com.example.R
 import com.example.model.LicenseRecord
 import com.example.model.TelegramChannelConfig
 import com.example.ui.components.TelegramChannelCard
+import com.example.ui.theme.MidnightBg
+import com.example.ui.theme.MidnightDeep
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.MidnightSurfaceElevated
 
 @Composable
 fun LicenseAndGuideScreen(
@@ -58,7 +64,7 @@ fun LicenseAndGuideScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Brush.verticalGradient(listOf(MidnightBg, MidnightDeep))),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -71,23 +77,37 @@ fun LicenseAndGuideScreen(
         ) {
             Text(
                 text = "License & APK Architecture",
-                style = MaterialTheme.typography.headlineMedium
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground
             )
+
+            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
+                TelegramChannelCard(
+                    config = telegramConfig,
+                    hasJoined = hasJoinedTelegram,
+                    isAdmin = isAdmin,
+                    onChannelOpened = onTelegramOpened,
+                    onConfigureInAdmin = if (isAdmin) onOpenAdminTelegramSetup else null,
+                    compact = true
+                )
+            }
 
             // Active License Card
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = MidnightSurface),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                         RoundedCornerShape(18.dp)
                     )
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .background(Brush.verticalGradient(listOf(MidnightSurfaceElevated, MidnightSurface)))
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -121,7 +141,7 @@ fun LicenseAndGuideScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -138,27 +158,17 @@ fun LicenseAndGuideScreen(
                 }
             }
 
-            if (telegramConfig.hasConfiguredChannel() || isAdmin) {
-                TelegramChannelCard(
-                    config = telegramConfig,
-                    hasJoined = hasJoinedTelegram,
-                    isAdmin = isAdmin,
-                    onChannelOpened = onTelegramOpened,
-                    onConfigureInAdmin = if (isAdmin) onOpenAdminTelegramSetup else null
-                )
-            }
-
             // Extension -> APK Guide (Bengali + English)
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    containerColor = MidnightSurface
                 ),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        MidnightOutline.copy(alpha = 0.65f),
                         RoundedCornerShape(18.dp)
                     )
             ) {

@@ -2,12 +2,15 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val MidnightBg = Color(0xFF070D1A)
-val MidnightSurface = Color(0xFF0F172A)
-val MidnightSurfaceVariant = Color(0xFF18243E)
-val MidnightOutline = Color(0xFF2B3A5C)
+val MidnightBg = Color(0xFF050A14)
+val MidnightDeep = Color(0xFF030711)
+val MidnightSurface = Color(0xFF0C1424)
+val MidnightSurfaceElevated = Color(0xFF121D33)
+val MidnightSurfaceVariant = Color(0xFF17243E)
+val MidnightOutline = Color(0xFF263659)
 
 val EmeraldPrimary = Color(0xFF10B981)
+val EmeraldBright = Color(0xFF34D399)
 val EmeraldOnPrimary = Color(0xFF022C22)
 val EmeraldContainer = Color(0xFF064E3B)
 val EmeraldOnContainer = Color(0xFFA7F3D0)
@@ -19,6 +22,9 @@ val AmberOnContainer = Color(0xFFFDE68A)
 
 val CyanTertiary = Color(0xFF38BDF8)
 val CyanContainer = Color(0xFF0C4A6E)
+
+val TelegramSky = Color(0xFF29B6F6)
+val TelegramDeep = Color(0xFF0284C7)
 
 val CrimsonError = Color(0xFFEF4444)
 val CrimsonContainer = Color(0xFF450A0A)
