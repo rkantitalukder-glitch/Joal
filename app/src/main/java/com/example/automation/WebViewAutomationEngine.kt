@@ -226,16 +226,8 @@ class WebViewAutomationEngine(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 isAlgorithmicDarkeningAllowed = false
             }
-            val defaultUa = runCatching { WebSettings.getDefaultUserAgent(wv.context) }.getOrNull().orEmpty()
-            val cleanedUa = defaultUa
-                .replace("; wv)", ")")
-                .replace("; wv;", ";")
-                .trim()
-            userAgentString = if (cleanedUa.contains("Chrome/", ignoreCase = true) && cleanedUa.contains("Mobile", ignoreCase = true)) {
-                cleanedUa
-            } else {
+            userAgentString =
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
-            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -280,7 +272,8 @@ class WebViewAutomationEngine(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                return false
+                val scheme = request?.url?.scheme?.lowercase() ?: return false
+                return scheme != "http" && scheme != "https"
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -704,7 +697,7 @@ class WebViewAutomationEngine(
                         try {
                           var pst = window.getComputedStyle(p);
                           var pr = p.getBoundingClientRect();
-                          if ((pst.cursor === 'pointer' || d === 0) && isVisible(p) && isEnabled(p) && pr.width >= 24 && pr.height >= 20 && pr.width <= window.innerWidth * 0.96) {
+                          if ((pst.cursor === 'pointer' || d === 0) && isVisible(p) && isEnabled(p) && pr.width >= 20 && pr.height >= 16 && pr.width <= window.innerWidth * 0.99 && pr.height <= window.innerHeight * 0.40) {
                             el = p;
                             break;
                           }
@@ -719,7 +712,7 @@ class WebViewAutomationEngine(
                   if (clickable.tagName === 'A' && clickable.getAttribute('target') === '_blank') {
                     clickable.setAttribute('target', '_self');
                   }
-                  if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', behavior: 'auto' });
                   if (clickable.focus) clickable.focus();
                   var r = clickable.getBoundingClientRect();
                   var vv = window.visualViewport;
@@ -912,12 +905,12 @@ class WebViewAutomationEngine(
                   }
                   if (!el) return JSON.stringify({ ok: false, error: 'Input not found' });
 
-                  if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
                   el.focus();
                   if (el.click) try { el.click(); } catch(e) {}
                   var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
                   var proto = el instanceof win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-                  var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                  var setter = (Object.getOwnPropertyDescriptor(proto, 'value') || {}).set;
                   var resetTracker = function(n) { try { if (n._valueTracker && n._valueTracker.setValue) n._valueTracker.setValue('__reset__'); } catch(e) {} };
                   resetTracker(el);
                   if (setter) setter.call(el, val); else el.value = val;
@@ -968,7 +961,7 @@ class WebViewAutomationEngine(
                   if (!pwdEl) return JSON.stringify({ found: false, filled: false });
                   pwdEl.focus();
                   try { if (pwdEl._valueTracker && pwdEl._valueTracker.setValue) pwdEl._valueTracker.setValue('__reset__'); } catch(e) {}
-                  var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                  var setter = (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') || {}).set;
                   if (setter) setter.call(pwdEl, val); else pwdEl.value = val;
                   try {
                     pwdEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
@@ -1004,7 +997,7 @@ class WebViewAutomationEngine(
                   return cands.some(function(c) { return v === c.toLowerCase() || t === c.toLowerCase() || t.startsWith(c.toLowerCase()); });
                 });
                 if (!match) return false;
-                var setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+                var setter = (Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value') || {}).set;
                 if (setter) setter.call(el, match.value); else el.value = match.value;
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1057,7 +1050,7 @@ class WebViewAutomationEngine(
                         return t === target || t.startsWith(target);
                       });
                       if (item) {
-                        if (item.scrollIntoView) item.scrollIntoView({ block: 'center' });
+                        if (item.scrollIntoView) item.scrollIntoView({ block: 'center', behavior: 'auto' });
                         item.click();
                       }
                       return true;
@@ -1206,11 +1199,11 @@ class WebViewAutomationEngine(
                     return JSON.stringify({ username: username, nameFound: false, retained: false, inputCount: inputs.length });
                   }
 
-                  if (nInput.scrollIntoView) nInput.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  if (nInput.scrollIntoView) nInput.scrollIntoView({ block: 'center', behavior: 'auto' });
                   nInput.focus();
                   try { nInput.click(); } catch(e) {}
                   try { if (nInput._valueTracker && nInput._valueTracker.setValue) nInput._valueTracker.setValue('__reset__'); } catch(e) {}
-                  var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                  var setter = (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') || {}).set;
                   if (setter) setter.call(nInput, val); else nInput.value = val;
                   try {
                     nInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
@@ -1348,11 +1341,11 @@ class WebViewAutomationEngine(
                     return true;
                   };
                   var setVal = function(el, val) {
-                    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
                     el.focus();
                     try { el.click(); } catch(e) {}
                     var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-                    var setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+                    var setter = (Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value') || {}).set;
                     try { if (el._valueTracker && el._valueTracker.setValue) el._valueTracker.setValue('__reset__'); } catch(e) {}
                     try {
                       el.dispatchEvent(new win.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
@@ -1479,7 +1472,7 @@ class WebViewAutomationEngine(
                   for (var i = 0; i < inputs.length; i++) {
                     try {
                       var win = (inputs[i].ownerDocument && inputs[i].ownerDocument.defaultView) || window;
-                      var setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+                      var setter = (Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value') || {}).set;
                       if (setter) setter.call(inputs[i], ''); else inputs[i].value = '';
                       inputs[i].dispatchEvent(new win.Event('input', { bubbles: true }));
                     } catch(e) {}
@@ -1490,7 +1483,7 @@ class WebViewAutomationEngine(
                     return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 1 || el.maxLength === 6;
                   }) || inputs[0];
                   if (target) {
-                    if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'auto' });
                     target.focus();
                     try { target.click(); } catch(e) {}
                   }
@@ -1657,22 +1650,34 @@ class WebViewAutomationEngine(
                 if (!el) return { cx: -1, cy: -1 };
                 var r = el.getBoundingClientRect();
                 if (!r || r.width < 2 || r.height < 2) return { cx: -1, cy: -1 };
-                return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                var vv = window.visualViewport;
+                var ox = vv ? (vv.offsetLeft || 0) : 0;
+                var oy = vv ? (vv.offsetTop || 0) : 0;
+                return { cx: r.left + r.width / 2 - ox, cy: r.top + r.height / 2 - oy };
               };
               var fireClick = function(el) {
                 if (!el) return { cx: -1, cy: -1 };
-                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
                 var r = el.getBoundingClientRect();
-                var cx = r.left + r.width / 2;
-                var cy = r.top + r.height / 2;
-                var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                var vv = window.visualViewport;
+                var ox = vv ? (vv.offsetLeft || 0) : 0;
+                var oy = vv ? (vv.offsetTop || 0) : 0;
+                var clientX = r.left + r.width / 2;
+                var clientY = r.top + r.height / 2;
+                var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: clientX, clientY: clientY, button: 0 };
                 try { el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 el.dispatchEvent(new MouseEvent('mousedown', opts));
                 try { el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 el.dispatchEvent(new MouseEvent('mouseup', opts));
                 try { el.click(); } catch(e) {}
-                return { cx: cx, cy: cy };
+                return { cx: clientX - ox, cy: clientY - oy };
               };
+
+              var vvRoot = window.visualViewport;
+              var vpW = (vvRoot && vvRoot.width > 0) ? vvRoot.width : window.innerWidth;
+              var vpH = (vvRoot && vvRoot.height > 0) ? vvRoot.height : window.innerHeight;
+              var vpOx = vvRoot ? (vvRoot.offsetLeft || 0) : 0;
+              var vpOy = vvRoot ? (vvRoot.offsetTop || 0) : 0;
 
               var allRadios = queryDeep('input[type="radio"], [role="radio"]');
               var visibleRadios = allRadios.filter(function(r) { return isVisibleBox(getOptionRow(r)); });
@@ -1703,7 +1708,7 @@ class WebViewAutomationEngine(
                 }
                 if (rowPt.cx <= 0 || rowPt.cy <= 0) {
                   var rr = row.getBoundingClientRect();
-                  rowPt = { cx: rr.left + rr.width / 2, cy: rr.top + rr.height / 2 };
+                  rowPt = { cx: rr.left + rr.width / 2 - vpOx, cy: rr.top + rr.height / 2 - vpOy };
                 }
                 var isChecked = smsRadios.some(function(r) {
                   return r.checked === true || r.getAttribute('aria-checked') === 'true' || r.getAttribute('aria-selected') === 'true';
@@ -1717,8 +1722,8 @@ class WebViewAutomationEngine(
                   cy: rowPt.cy,
                   rcx: radioPt.cx,
                   rcy: radioPt.cy,
-                  iw: window.innerWidth,
-                  ih: window.innerHeight
+                  iw: vpW,
+                  ih: vpH
                 });
               }
 
@@ -1741,8 +1746,8 @@ class WebViewAutomationEngine(
                   cy: pt2.cy,
                   rcx: pt2.cx,
                   rcy: pt2.cy,
-                  iw: window.innerWidth,
-                  ih: window.innerHeight
+                  iw: vpW,
+                  ih: vpH
                 });
               }
               return JSON.stringify({ clicked: false, hasRadio: false, anyRadioOnPage: anyRadioOnPage, selected: false });
@@ -1863,18 +1868,25 @@ class WebViewAutomationEngine(
               };
               var fireClick = function(el) {
                 if (!el) return { cx: -1, cy: -1 };
-                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
                 var r = el.getBoundingClientRect();
-                var cx = r.left + r.width / 2;
-                var cy = r.top + r.height / 2;
-                var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                var vv = window.visualViewport;
+                var ox = vv ? (vv.offsetLeft || 0) : 0;
+                var oy = vv ? (vv.offsetTop || 0) : 0;
+                var clientX = r.left + r.width / 2;
+                var clientY = r.top + r.height / 2;
+                var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: clientX, clientY: clientY, button: 0 };
                 try { el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 el.dispatchEvent(new MouseEvent('mousedown', opts));
                 try { el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 el.dispatchEvent(new MouseEvent('mouseup', opts));
                 try { el.click(); } catch(e) {}
-                return { cx: cx, cy: cy };
+                return { cx: clientX - ox, cy: clientY - oy };
               };
+
+              var vvRoot = window.visualViewport;
+              var vpW = (vvRoot && vvRoot.width > 0) ? vvRoot.width : window.innerWidth;
+              var vpH = (vvRoot && vvRoot.height > 0) ? vvRoot.height : window.innerHeight;
 
               var radios = queryDeep('input[type="radio"], [role="radio"]').filter(function(r) { return isVisibleBox(getOptionRow(r)); });
               var authRadios = radios.filter(function(r) {
@@ -1893,7 +1905,7 @@ class WebViewAutomationEngine(
                 var selected = authRadios.some(function(r) {
                   return r.checked === true || r.getAttribute('aria-checked') === 'true' || r.getAttribute('aria-selected') === 'true';
                 }) || row.getAttribute('aria-checked') === 'true';
-                return JSON.stringify({ clicked: true, selected: selected, cx: pt.cx, cy: pt.cy, iw: window.innerWidth, ih: window.innerHeight });
+                return JSON.stringify({ clicked: true, selected: selected, cx: pt.cx, cy: pt.cy, iw: vpW, ih: vpH });
               }
 
               var nodes = queryDeep('label, [role="button"], [role="listitem"], [tabindex="0"], a, span, div').filter(isVisibleBox);
@@ -1906,7 +1918,7 @@ class WebViewAutomationEngine(
               if (matches.length > 0) {
                 var target = matches[0].closest('label, [role="radio"], [role="button"], [role="listitem"], [tabindex="0"], a') || getOptionRow(matches[0]);
                 var pt2 = fireClick(target);
-                return JSON.stringify({ clicked: true, selected: true, cx: pt2.cx, cy: pt2.cy, iw: window.innerWidth, ih: window.innerHeight });
+                return JSON.stringify({ clicked: true, selected: true, cx: pt2.cx, cy: pt2.cy, iw: vpW, ih: vpH });
               }
               return JSON.stringify({ clicked: false, selected: false });
             })();
@@ -2033,15 +2045,20 @@ class WebViewAutomationEngine(
               if (cands.length === 0) return JSON.stringify({ found: false });
               var target = cands[0];
               var r = target.getBoundingClientRect();
-              var cx = r.left + r.width / 2;
-              var cy = r.top + r.height / 2;
-              var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+              var vv = window.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+              var clientX = r.left + r.width / 2;
+              var clientY = r.top + r.height / 2;
+              var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: clientX, clientY: clientY, button: 0 };
               try { target.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
               target.dispatchEvent(new MouseEvent('mousedown', opts));
               try { target.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
               target.dispatchEvent(new MouseEvent('mouseup', opts));
               try { target.click(); } catch(e) {}
-              return JSON.stringify({ found: true, cx: cx, cy: cy, iw: window.innerWidth, ih: window.innerHeight });
+              return JSON.stringify({ found: true, cx: clientX - ox, cy: clientY - oy, iw: iw, ih: ih });
             })();
             """.trimIndent()
         )
@@ -2256,7 +2273,7 @@ class WebViewAutomationEngine(
               var pTxt = ((picker.innerText || picker.textContent || '') + ' ' + (picker.getAttribute('aria-label') || '')).toLowerCase();
               var matched = pTxt.includes(searchTerm) || (pTxt.includes(dial) && (dial !== '+1' && dial !== '+7' && dial !== '+44' && dial !== '+61' || pTxt.includes(code) || pTxt.includes(searchTerm)));
               if (!matched) {
-                if (picker.scrollIntoView) picker.scrollIntoView({ block: 'center', behavior: 'instant' });
+                if (picker.scrollIntoView) picker.scrollIntoView({ block: 'center', behavior: 'auto' });
                 picker.click();
               }
               return JSON.stringify({ hasPicker: true, alreadyMatched: matched });
@@ -2298,7 +2315,7 @@ class WebViewAutomationEngine(
               var hit = candidates[0];
               if (!hit) return JSON.stringify({ ok: false });
               var target = hit.closest('[role="option"], [role="menuitem"], [role="radio"], [role="button"], li') || hit;
-              if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'instant' });
+              if (target.scrollIntoView) target.scrollIntoView({ block: 'center', behavior: 'auto' });
               target.click();
               return JSON.stringify({ ok: true });
             })();
@@ -2530,12 +2547,16 @@ class WebViewAutomationEngine(
                 navigateAndWait("https://www.meta.ai/", 600L)
                 val ready = waitForElement(
                     listOf(
-                        "Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]",
-                        "Sign up", "Get started",
+                        "Log in", "Login", "Sign in",
+                        "a[href*=\"auth.meta.com\"]",
+                        "button[aria-label*=\"Log in\" i]",
+                        "Sign up",
                         "button[aria-label*=\"Menu\" i]", "[role=\"button\"][aria-label*=\"Menu\" i]",
+                        "button[aria-label*=\"sidebar\" i]", "[role=\"button\"][aria-label*=\"sidebar\" i]",
+                        "Decline optional cookies", "Only allow essential cookies", "Allow all cookies",
                         "Use mobile number or email address", "Use mobile number or email",
-                        "Continue with email"
-                    ) + EMAIL_INPUT_SELECTORS,
+                        "Log in or sign up"
+                    ),
                     POLL_ELEMENT_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
                 waitTick(180L)
@@ -2543,16 +2564,33 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_LOGIN -> {
+                val strictAuthEmailInputs = listOf(
+                    "input[aria-label*=\"mobile number or email\" i]",
+                    "input[placeholder*=\"mobile number or email\" i]",
+                    "input[type=\"email\"]",
+                    "input[inputmode=\"email\"]",
+                    "input[name=\"email\"]",
+                    "input[aria-label*=\"email\" i]",
+                    "input[placeholder*=\"email\" i]",
+                    "input[autocomplete=\"email\"]"
+                )
                 val nextTargets = listOf(
                     "Use mobile number or email address",
                     "Use mobile number or email",
                     "Use phone or email",
                     "Continue with mobile number or email",
+                    "Continue with email or phone",
                     "Continue with email",
                     "Log in or sign up",
                     "Sign up with email",
-                    "Use email address"
-                ) + EMAIL_INPUT_SELECTORS
+                    "Use email address",
+                    "Continue with Facebook",
+                    "Continue with Instagram",
+                    "Create a Meta account",
+                    "Create Meta account",
+                    "Log in to Meta",
+                    "Sign up for Meta"
+                ) + strictAuthEmailInputs
                 if (waitForElement(nextTargets, 250L) != null) return
 
                 val overlayDismissTargets = listOf(
@@ -2571,13 +2609,16 @@ class WebViewAutomationEngine(
                     "button[aria-label*=\"Sign in\" i]",
                     "Log in",
                     "Login",
-                    "Sign in",
-                    "Get started"
+                    "Sign in"
                 )
                 val menuTargets = listOf(
                     "button[aria-label*=\"menu\" i]",
                     "[role=\"button\"][aria-label*=\"menu\" i]",
-                    "button[aria-label*=\"navigation\" i]"
+                    "button[aria-label*=\"sidebar\" i]",
+                    "[role=\"button\"][aria-label*=\"sidebar\" i]",
+                    "[aria-label*=\"open navigation\" i]",
+                    "button[aria-label*=\"navigation\" i]",
+                    "button[aria-label*=\"account\" i]"
                 )
 
                 var opened = false
@@ -2590,7 +2631,7 @@ class WebViewAutomationEngine(
 
                     val curUrlBefore = getWebViewUrl()
                     if (curUrlBefore.contains("auth.meta.com", ignoreCase = true)) {
-                        if (waitForElement(nextTargets, 4500L) != null) {
+                        if (waitForElement(nextTargets, 5500L) != null) {
                             opened = true
                             break
                         }
@@ -2609,14 +2650,14 @@ class WebViewAutomationEngine(
 
                     var clickRes = runCatching { clickElement(loginTargets, 2200L) }.getOrNull()
                     if (clickRes == null) {
-                        // On narrow phones, Log in may sit inside a collapsed Menu drawer
+                        // On narrow phones, Log in may sit inside a collapsed Menu / Sidebar drawer
                         val menuBtn = runCatching { clickElement(menuTargets, 1000L) }.getOrNull()
                         if (menuBtn != null) {
                             val mcx = menuBtn.optDouble("cx", -1.0)
                             val mcy = menuBtn.optDouble("cy", -1.0)
                             val miw = menuBtn.optDouble("iw", 0.0)
                             val mih = menuBtn.optDouble("ih", 0.0)
-                            if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0) {
+                            if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0 && waitForElement(loginTargets, 220L) == null) {
                                 tapWebViewAtCssPoint(mcx, mcy, miw, mih)
                             }
                             waitTick(350L)
@@ -2627,35 +2668,40 @@ class WebViewAutomationEngine(
                     if (clickRes != null) {
                         val href = clickRes.optString("href")
                         onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/5].", false)
-                        waitTick(450L)
-                        if (waitForElement(nextTargets, 1600L) != null) {
+                        waitTick(550L)
+                        if (waitForElement(nextTargets, 1900L) != null) {
                             opened = true
                             break
                         }
-                        // Real MotionEvent tap fallback when JS .click() is ignored on OEM WebViews
-                        val cx = clickRes.optDouble("cx", -1.0)
-                        val cy = clickRes.optDouble("cy", -1.0)
-                        val iw = clickRes.optDouble("iw", 0.0)
-                        val ih = clickRes.optDouble("ih", 0.0)
+                        // Real MotionEvent tap fallback ONLY when Login is still on screen and page isn't transitioning
                         val midUrl = getWebViewUrl()
-                        if (!midUrl.contains("auth.meta.com", ignoreCase = true) && !isPageLoading && cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                            tapWebViewAtCssPoint(cx, cy, iw, ih)
-                            waitTick(500L)
+                        if (!midUrl.contains("auth.meta.com", ignoreCase = true) &&
+                            !isPageLoading &&
+                            waitForElement(loginTargets, 140L) != null
+                        ) {
+                            val cx = clickRes.optDouble("cx", -1.0)
+                            val cy = clickRes.optDouble("cy", -1.0)
+                            val iw = clickRes.optDouble("iw", 0.0)
+                            val ih = clickRes.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(550L)
+                            }
                         }
-                        if (waitForElement(nextTargets, 2200L) != null) {
+                        if (waitForElement(nextTargets, 2500L) != null) {
                             opened = true
                             break
                         }
                         val curUrlAfter = getWebViewUrl()
                         if (href.contains("auth.meta.com") && !curUrlAfter.contains("auth.meta.com", ignoreCase = true)) {
                             navigateAndWait(href, 550L)
-                            if (waitForElement(nextTargets, 3000L) != null) {
+                            if (waitForElement(nextTargets, 3500L) != null) {
                                 opened = true
                                 break
                             }
                         }
                         if (curUrlAfter.contains("auth.meta.com", ignoreCase = true) || isPageLoading) {
-                            if (waitForElement(nextTargets, 5000L) != null) {
+                            if (waitForElement(nextTargets, 5500L) != null) {
                                 opened = true
                                 break
                             }
@@ -2695,8 +2741,10 @@ class WebViewAutomationEngine(
                     "Continue with mobile number or email address",
                     "Continue with mobile number or email",
                     "Continue with phone or email",
+                    "Continue with email or phone",
                     "Sign up with email or mobile number",
                     "Sign up with mobile number or email",
+                    "Log in or sign up with email",
                     "Sign up with email",
                     "Continue with email",
                     "Use email address",
@@ -2710,10 +2758,14 @@ class WebViewAutomationEngine(
                 val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
+                    val curUrl = getWebViewUrl()
+                    val onAuthHost = curUrl.contains("auth.meta.com", ignoreCase = true) ||
+                        curUrl.contains("accountscenter.meta.com", ignoreCase = true) ||
+                        waitForElement(listOf("Log in or sign up", "Continue with Facebook", "Continue with Instagram"), 80L) != null
+
                     if (waitForElement(strictEmailInputs, 120L) != null) return
                     val switchBtn = waitForElement(switchToEmailTargets, 90L)
-                    val anyEmailBox = waitForElement(EMAIL_INPUT_SELECTORS, 90L)
-                    if (anyEmailBox != null && switchBtn == null) return
+                    if (onAuthHost && switchBtn == null && waitForElement(EMAIL_INPUT_SELECTORS, 90L) != null) return
 
                     val matched = waitForElement(optionTargets, 140L)
                     if (matched != null) {
@@ -2721,8 +2773,9 @@ class WebViewAutomationEngine(
                         val clicked = runCatching { clickElement(ordered, 1800L) }.getOrNull()
                         waitTick(250L)
                         if (waitForElement(strictEmailInputs, 900L) != null) return
-                        if (waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
-                        if (clicked != null) {
+                        val nowAuth = getWebViewUrl().contains("auth.meta.com", ignoreCase = true)
+                        if (nowAuth && waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
+                        if (clicked != null && waitForElement(listOf(matched), 100L) != null) {
                             val cx = clicked.optDouble("cx", -1.0)
                             val cy = clicked.optDouble("cy", -1.0)
                             val iw = clicked.optDouble("iw", 0.0)
@@ -2731,18 +2784,80 @@ class WebViewAutomationEngine(
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
                                 waitTick(350L)
                                 if (waitForElement(strictEmailInputs, 1800L) != null) return
-                                if (waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
+                                if (getWebViewUrl().contains("auth.meta.com", ignoreCase = true) &&
+                                    waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null &&
+                                    waitForElement(switchToEmailTargets, 90L) == null
+                                ) return
                             }
                         }
                     } else {
                         waitTick(140L)
                     }
                 }
-                if (waitForElement(EMAIL_INPUT_SELECTORS, 600L) != null) return
+                if (waitForElement(strictEmailInputs, 400L) != null) return
+                if (getWebViewUrl().contains("auth.meta.com", ignoreCase = true) &&
+                    waitForElement(EMAIL_INPUT_SELECTORS, 400L) != null &&
+                    waitForElement(switchToEmailTargets, 100L) == null
+                ) return
                 throw IllegalStateException("Mobile/email option not found")
             }
 
             AutomationStep.FILL_EMAIL -> {
+                val strictAuthEmailInputs = listOf(
+                    "input[aria-label*=\"mobile number or email\" i]",
+                    "input[placeholder*=\"mobile number or email\" i]",
+                    "input[type=\"email\"]",
+                    "input[inputmode=\"email\"]",
+                    "input[name=\"email\"]",
+                    "input[aria-label*=\"email\" i]",
+                    "input[placeholder*=\"email\" i]",
+                    "input[autocomplete=\"email\"]"
+                )
+                val switchToEmailTargets = listOf(
+                    "Use email instead",
+                    "Sign up with email",
+                    "Continue with email",
+                    "Use email address",
+                    "Use email"
+                )
+                val authChooserSignals = listOf(
+                    "Use mobile number or email address",
+                    "Use mobile number or email",
+                    "Use phone or email",
+                    "Log in or sign up",
+                    "Continue with Facebook",
+                    "Continue with Instagram"
+                )
+
+                fun hasReachedAuthEmailInput(url: String, hasStrict: Boolean, hasChooser: Boolean, hasSwitch: Boolean): Boolean {
+                    val onAuthDomain = url.contains("auth.meta.com", ignoreCase = true) ||
+                        url.contains("accountscenter.meta.com", ignoreCase = true)
+                    return hasStrict || (onAuthDomain && !hasChooser && !hasSwitch)
+                }
+
+                var curUrl = getWebViewUrl()
+                var hasStrict = waitForElement(strictAuthEmailInputs, 250L) != null
+                var hasChooser = waitForElement(authChooserSignals, 100L) != null
+                var hasSwitch = waitForElement(switchToEmailTargets, 90L) != null
+
+                if (!hasReachedAuthEmailInput(curUrl, hasStrict, hasChooser, hasSwitch)) {
+                    // Self-recover cleanly instead of failing or generating TempMail on meta.ai homepage
+                    if (!curUrl.contains("auth.meta.com", ignoreCase = true) && !hasChooser) {
+                        onLog("Auth screen not open yet; clicking Log in first...", false)
+                        runMetaSignupStep(AutomationStep.CLICK_LOGIN, ctx, onLog)
+                    }
+                    onLog("Selecting mobile number or email option...", false)
+                    runMetaSignupStep(AutomationStep.CLICK_MOBILE_OPTION, ctx, onLog)
+
+                    curUrl = getWebViewUrl()
+                    hasStrict = waitForElement(strictAuthEmailInputs, 3000L) != null
+                    hasChooser = waitForElement(authChooserSignals, 120L) != null
+                    hasSwitch = waitForElement(switchToEmailTargets, 100L) != null
+                    if (!hasReachedAuthEmailInput(curUrl, hasStrict, hasChooser, hasSwitch)) {
+                        throw IllegalStateException("Auth email input did not appear after Login & Mobile/Email step")
+                    }
+                }
+
                 if (!ctx.emailGeneratedInCycle || ctx.email.isBlank()) {
                     onLog("Generating random TempMail Plus inbox...", false)
                     val session = tempMailClient.generateRandomEmail { isStopped }
@@ -3358,9 +3473,14 @@ class WebViewAutomationEngine(
                               });
                               var el = hits[0];
                               if (!el) return JSON.stringify({ ok: false });
-                              if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                              if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
                               var r = el.getBoundingClientRect();
-                              return JSON.stringify({ ok: true, cx: r.left + r.width / 2, cy: r.top + r.height / 2, iw: window.innerWidth, ih: window.innerHeight });
+                              var vv = window.visualViewport;
+                              var ox = vv ? (vv.offsetLeft || 0) : 0;
+                              var oy = vv ? (vv.offsetTop || 0) : 0;
+                              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                              return JSON.stringify({ ok: true, cx: r.left + r.width / 2 - ox, cy: r.top + r.height / 2 - oy, iw: iw, ih: ih });
                             })();
                             """.trimIndent()
                         )
@@ -3477,9 +3597,14 @@ class WebViewAutomationEngine(
                       if (boxes.some(isChecked)) return JSON.stringify({ hasBoxes: true, checked: true });
                       var first = boxes[0];
                       var row = (first.closest && first.closest('label, [role="checkbox"], [role="listitem"], [role="button"]')) || first;
-                      if (row.scrollIntoView) row.scrollIntoView({ block: 'center', behavior: 'instant' });
+                      if (row.scrollIntoView) row.scrollIntoView({ block: 'center', behavior: 'auto' });
                       var r = row.getBoundingClientRect();
                       if (!r || r.width < 2 || r.height < 2) r = first.getBoundingClientRect();
+                      var vv = window.visualViewport;
+                      var ox = vv ? (vv.offsetLeft || 0) : 0;
+                      var oy = vv ? (vv.offsetTop || 0) : 0;
+                      var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                      var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
                       var cx = r.left + r.width / 2;
                       var cy = r.top + r.height / 2;
                       var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
@@ -3492,10 +3617,10 @@ class WebViewAutomationEngine(
                       return JSON.stringify({
                         hasBoxes: true,
                         checked: boxes.some(isChecked),
-                        cx: cx,
-                        cy: cy,
-                        iw: window.innerWidth,
-                        ih: window.innerHeight
+                        cx: cx - ox,
+                        cy: cy - oy,
+                        iw: iw,
+                        ih: ih
                       });
                     })();
                     """.trimIndent()
@@ -4062,7 +4187,7 @@ class WebViewAutomationEngine(
                               var t = textHits[j];
                               var cand = (t.closest && t.closest('button, [role="button"], a, [tabindex="0"], input[type="submit"]')) || t;
                               if (cand && isVisible(cand) && isEnabled(cand)) {
-                                if (cand.scrollIntoView) cand.scrollIntoView({ block: 'center', behavior: 'instant' });
+                                if (cand.scrollIntoView) cand.scrollIntoView({ block: 'center', behavior: 'auto' });
                                 if (isOnTop(cand)) hit = cand;
                               }
                             }
@@ -4076,9 +4201,14 @@ class WebViewAutomationEngine(
                           }
                           if (!hit) return JSON.stringify({ ok: false });
 
-                          if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', behavior: 'instant' });
+                          if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', behavior: 'auto' });
                           hit.focus();
                           var r = hit.getBoundingClientRect();
+                          var vv = window.visualViewport;
+                          var ox = vv ? (vv.offsetLeft || 0) : 0;
+                          var oy = vv ? (vv.offsetTop || 0) : 0;
+                          var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                          var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
                           var cx = r.left + r.width / 2;
                           var cy = r.top + r.height / 2;
                           var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
@@ -4090,10 +4220,10 @@ class WebViewAutomationEngine(
                           return JSON.stringify({
                             ok: true,
                             label: getLabel(hit),
-                            cx: cx,
-                            cy: cy,
-                            iw: window.innerWidth,
-                            ih: window.innerHeight
+                            cx: cx - ox,
+                            cy: cy - oy,
+                            iw: iw,
+                            ih: ih
                           });
                         })();
                         """.trimIndent()
