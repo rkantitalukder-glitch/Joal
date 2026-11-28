@@ -213,17 +213,29 @@ class WebViewAutomationEngine(
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            javaScriptCanOpenWindowsAutomatically = false
+            javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(false)
             loadWithOverviewMode = true
             useWideViewPort = true
+            textZoom = 100
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 isAlgorithmicDarkeningAllowed = false
             }
-            userAgentString =
+            val defaultUa = runCatching { WebSettings.getDefaultUserAgent(wv.context) }.getOrNull().orEmpty()
+            val cleanedUa = defaultUa
+                .replace("; wv)", ")")
+                .replace("; wv;", ";")
+                .trim()
+            userAgentString = if (cleanedUa.contains("Chrome/", ignoreCase = true) && cleanedUa.contains("Mobile", ignoreCase = true)) {
+                cleanedUa
+            } else {
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -408,7 +420,7 @@ class WebViewAutomationEngine(
         withContext(Dispatchers.Main) {
             isPageLoading = true
             wv.evaluateJavascript("try{window.onbeforeunload=null;}catch(e){}", null)
-            wv.loadUrl(url)
+            wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
         }
         delay(90)
         val deadline = System.currentTimeMillis() + 28_000L
@@ -687,6 +699,19 @@ class WebViewAutomationEngine(
                         el = ancestor;
                         break;
                       }
+                      var p = hit;
+                      for (var d = 0; d < 4 && p && p !== document.body; d++) {
+                        try {
+                          var pst = window.getComputedStyle(p);
+                          var pr = p.getBoundingClientRect();
+                          if ((pst.cursor === 'pointer' || d === 0) && isVisible(p) && isEnabled(p) && pr.width >= 24 && pr.height >= 20 && pr.width <= window.innerWidth * 0.96) {
+                            el = p;
+                            break;
+                          }
+                        } catch(e) {}
+                        p = p.parentElement;
+                      }
+                      if (el) break;
                     }
                   }
                   if (!el) return JSON.stringify({ ok: false, error: 'Element not found: ' + targetList.join(' | ') });
@@ -697,9 +722,14 @@ class WebViewAutomationEngine(
                   if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', behavior: 'instant' });
                   if (clickable.focus) clickable.focus();
                   var r = clickable.getBoundingClientRect();
-                  var cx = r.left + r.width / 2;
-                  var cy = r.top + r.height / 2;
-                  var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                  var vv = window.visualViewport;
+                  var ox = vv ? (vv.offsetLeft || 0) : 0;
+                  var oy = vv ? (vv.offsetTop || 0) : 0;
+                  var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                  var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                  var cx = r.left + r.width / 2 - ox;
+                  var cy = r.top + r.height / 2 - oy;
+                  var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
                   try { clickable.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                   clickable.dispatchEvent(new MouseEvent('mousedown', opts));
                   try { clickable.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
@@ -712,8 +742,8 @@ class WebViewAutomationEngine(
                     href: clickable.href || clickable.getAttribute('href') || '',
                     cx: cx,
                     cy: cy,
-                    iw: window.innerWidth,
-                    ih: window.innerHeight
+                    iw: iw,
+                    ih: ih
                   });
                 })();
                 """.trimIndent()
@@ -2497,9 +2527,15 @@ class WebViewAutomationEngine(
             AutomationStep.OPEN_META -> {
                 wipeSessionAndCookies()
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
-                navigateAndWait("https://www.meta.ai/", 550L)
+                navigateAndWait("https://www.meta.ai/", 600L)
                 val ready = waitForElement(
-                    listOf("Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]", "Sign up"),
+                    listOf(
+                        "Log in", "Login", "Sign in", "a[href*=\"auth.meta.com\"]",
+                        "Sign up", "Get started",
+                        "button[aria-label*=\"Menu\" i]", "[role=\"button\"][aria-label*=\"Menu\" i]",
+                        "Use mobile number or email address", "Use mobile number or email",
+                        "Continue with email"
+                    ) + EMAIL_INPUT_SELECTORS,
                     POLL_ELEMENT_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
                 waitTick(180L)
@@ -2510,56 +2546,122 @@ class WebViewAutomationEngine(
                 val nextTargets = listOf(
                     "Use mobile number or email address",
                     "Use mobile number or email",
+                    "Use phone or email",
+                    "Continue with mobile number or email",
                     "Continue with email",
                     "Log in or sign up",
-                    "input[type=\"email\"]",
-                    "input[name=\"email\"]"
-                )
+                    "Sign up with email",
+                    "Use email address"
+                ) + EMAIL_INPUT_SELECTORS
                 if (waitForElement(nextTargets, 250L) != null) return
+
+                val overlayDismissTargets = listOf(
+                    "Decline optional cookies",
+                    "Only allow essential cookies",
+                    "Allow all cookies",
+                    "Not now",
+                    "Continue on web",
+                    "Stay on web",
+                    "Dismiss"
+                )
+                val loginTargets = listOf(
+                    "a[href*=\"auth.meta.com\"]",
+                    "a[href*=\"/login\"]",
+                    "button[aria-label*=\"Log in\" i]",
+                    "button[aria-label*=\"Sign in\" i]",
+                    "Log in",
+                    "Login",
+                    "Sign in",
+                    "Get started"
+                )
+                val menuTargets = listOf(
+                    "button[aria-label*=\"menu\" i]",
+                    "[role=\"button\"][aria-label*=\"menu\" i]",
+                    "button[aria-label*=\"navigation\" i]"
+                )
 
                 var opened = false
                 for (tapAttempt in 1..5) {
                     checkNotStopped()
-                    // Dismiss cookie consent dialog if present so it doesn't swallow the first Log in tap
-                    val cookieBtn = waitForElement(
-                        listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
-                        200L
-                    )
-                    if (cookieBtn != null) {
-                        runCatching { clickElement(listOf(cookieBtn), 1000L) }
-                        waitTick(250L)
-                    }
-
-                    val clickRes = clickElement(
-                        listOf(
-                            "a[href*=\"auth.meta.com\"]",
-                            "button[aria-label*=\"Log in\" i]",
-                            "Log in",
-                            "Login",
-                            "Sign in"
-                        )
-                    )
-                    val href = clickRes.optString("href")
-                    onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/5].", false)
-                    waitTick(600L)
-
-                    if (waitForElement(nextTargets, 2200L) != null) {
+                    if (waitForElement(nextTargets, 220L) != null) {
                         opened = true
                         break
                     }
-                    val curUrl = getWebViewUrl()
-                    if (href.contains("auth.meta.com") && !curUrl.contains("auth.meta.com", ignoreCase = true)) {
-                        navigateAndWait(href, 550L)
-                        if (waitForElement(nextTargets, 2500L) != null) {
+
+                    val curUrlBefore = getWebViewUrl()
+                    if (curUrlBefore.contains("auth.meta.com", ignoreCase = true)) {
+                        if (waitForElement(nextTargets, 4500L) != null) {
                             opened = true
                             break
                         }
                     }
-                    if (curUrl.contains("auth.meta.com", ignoreCase = true)) {
-                        if (waitForElement(nextTargets, 4000L) != null) {
+
+                    // Dismiss cookie / app banners that swallow taps on different phones/regions
+                    val overlayBtn = waitForElement(overlayDismissTargets, 180L)
+                    if (overlayBtn != null) {
+                        runCatching { clickElement(listOf(overlayBtn), 1000L) }
+                        waitTick(250L)
+                        if (waitForElement(nextTargets, 200L) != null) {
                             opened = true
                             break
                         }
+                    }
+
+                    var clickRes = runCatching { clickElement(loginTargets, 2200L) }.getOrNull()
+                    if (clickRes == null) {
+                        // On narrow phones, Log in may sit inside a collapsed Menu drawer
+                        val menuBtn = runCatching { clickElement(menuTargets, 1000L) }.getOrNull()
+                        if (menuBtn != null) {
+                            val mcx = menuBtn.optDouble("cx", -1.0)
+                            val mcy = menuBtn.optDouble("cy", -1.0)
+                            val miw = menuBtn.optDouble("iw", 0.0)
+                            val mih = menuBtn.optDouble("ih", 0.0)
+                            if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0) {
+                                tapWebViewAtCssPoint(mcx, mcy, miw, mih)
+                            }
+                            waitTick(350L)
+                            clickRes = runCatching { clickElement(loginTargets, 2000L) }.getOrNull()
+                        }
+                    }
+
+                    if (clickRes != null) {
+                        val href = clickRes.optString("href")
+                        onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/5].", false)
+                        waitTick(450L)
+                        if (waitForElement(nextTargets, 1600L) != null) {
+                            opened = true
+                            break
+                        }
+                        // Real MotionEvent tap fallback when JS .click() is ignored on OEM WebViews
+                        val cx = clickRes.optDouble("cx", -1.0)
+                        val cy = clickRes.optDouble("cy", -1.0)
+                        val iw = clickRes.optDouble("iw", 0.0)
+                        val ih = clickRes.optDouble("ih", 0.0)
+                        val midUrl = getWebViewUrl()
+                        if (!midUrl.contains("auth.meta.com", ignoreCase = true) && !isPageLoading && cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            waitTick(500L)
+                        }
+                        if (waitForElement(nextTargets, 2200L) != null) {
+                            opened = true
+                            break
+                        }
+                        val curUrlAfter = getWebViewUrl()
+                        if (href.contains("auth.meta.com") && !curUrlAfter.contains("auth.meta.com", ignoreCase = true)) {
+                            navigateAndWait(href, 550L)
+                            if (waitForElement(nextTargets, 3000L) != null) {
+                                opened = true
+                                break
+                            }
+                        }
+                        if (curUrlAfter.contains("auth.meta.com", ignoreCase = true) || isPageLoading) {
+                            if (waitForElement(nextTargets, 5000L) != null) {
+                                opened = true
+                                break
+                            }
+                        }
+                    } else {
+                        waitTick(500L)
                     }
                 }
                 if (!opened) {
@@ -2569,19 +2671,75 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLICK_MOBILE_OPTION -> {
-                val alreadyInput = waitForElement(EMAIL_INPUT_SELECTORS, 600L)
-                if (alreadyInput != null) return
-                val targets = listOf(
-                    "Use mobile number or email address",
-                    "Use mobile number or email",
-                    "Continue with mobile number or email",
+                val strictEmailInputs = listOf(
+                    "input[aria-label*=\"mobile number or email\" i]",
+                    "input[placeholder*=\"mobile number or email\" i]",
+                    "input[type=\"email\"]",
+                    "input[inputmode=\"email\"]",
+                    "input[name=\"email\"]",
+                    "input[aria-label*=\"email\" i]",
+                    "input[placeholder*=\"email\" i]",
+                    "input[autocomplete=\"email\"]"
+                )
+                val switchToEmailTargets = listOf(
+                    "Use email instead",
                     "Sign up with email",
                     "Continue with email",
-                    "Use email address"
+                    "Use email address",
+                    "Use email"
                 )
-                val matched = waitForElement(targets, POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("Mobile/email option not found")
-                clickUntilNextScreen(listOf(matched), EMAIL_INPUT_SELECTORS, maxClicks = 5, perClickWaitMs = 2500L)
+                val optionTargets = listOf(
+                    "Use mobile number or email address",
+                    "Use mobile number or email",
+                    "Use phone or email",
+                    "Continue with mobile number or email address",
+                    "Continue with mobile number or email",
+                    "Continue with phone or email",
+                    "Sign up with email or mobile number",
+                    "Sign up with mobile number or email",
+                    "Sign up with email",
+                    "Continue with email",
+                    "Use email address",
+                    "Use email instead",
+                    "Use email",
+                    "Log in with mobile number or email",
+                    "Create new account",
+                    "Create an account"
+                )
+
+                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    if (waitForElement(strictEmailInputs, 120L) != null) return
+                    val switchBtn = waitForElement(switchToEmailTargets, 90L)
+                    val anyEmailBox = waitForElement(EMAIL_INPUT_SELECTORS, 90L)
+                    if (anyEmailBox != null && switchBtn == null) return
+
+                    val matched = waitForElement(optionTargets, 140L)
+                    if (matched != null) {
+                        val ordered = listOf(matched) + optionTargets.filter { it != matched }
+                        val clicked = runCatching { clickElement(ordered, 1800L) }.getOrNull()
+                        waitTick(250L)
+                        if (waitForElement(strictEmailInputs, 900L) != null) return
+                        if (waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
+                        if (clicked != null) {
+                            val cx = clicked.optDouble("cx", -1.0)
+                            val cy = clicked.optDouble("cy", -1.0)
+                            val iw = clicked.optDouble("iw", 0.0)
+                            val ih = clicked.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(350L)
+                                if (waitForElement(strictEmailInputs, 1800L) != null) return
+                                if (waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
+                            }
+                        }
+                    } else {
+                        waitTick(140L)
+                    }
+                }
+                if (waitForElement(EMAIL_INPUT_SELECTORS, 600L) != null) return
+                throw IllegalStateException("Mobile/email option not found")
             }
 
             AutomationStep.FILL_EMAIL -> {
