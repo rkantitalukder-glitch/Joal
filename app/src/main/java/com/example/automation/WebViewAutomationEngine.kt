@@ -205,6 +205,8 @@ class WebViewAutomationEngine(
         webView = wv
         wv.setBackgroundColor(Color.parseColor("#070D1A"))
         wv.isNestedScrollingEnabled = true
+        wv.onResume()
+        wv.resumeTimers()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             wv.isForceDarkAllowed = false
         }
@@ -213,7 +215,7 @@ class WebViewAutomationEngine(
             domStorageEnabled = true
             databaseEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(false)
+            setSupportMultipleWindows(true)
             loadWithOverviewMode = true
             useWideViewPort = true
             textZoom = 100
@@ -263,6 +265,47 @@ class WebViewAutomationEngine(
                 result: JsResult?
             ): Boolean {
                 result?.confirm()
+                return true
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: android.os.Message?
+            ): Boolean {
+                val mainWv = view ?: return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tempWv = WebView(mainWv.context).apply {
+                    settings.javaScriptEnabled = true
+                    webViewClient = object : WebViewClient() {
+                        private var redirected = false
+                        private fun forward(u: String?) {
+                            if (!redirected && !u.isNullOrBlank() && (u.startsWith("http://") || u.startsWith("https://"))) {
+                                redirected = true
+                                mainWv.post {
+                                    mainWv.loadUrl(u, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+                                }
+                                post {
+                                    stopLoading()
+                                    destroy()
+                                }
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                            val u = req?.url?.toString()
+                            forward(u)
+                            return true
+                        }
+
+                        override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            forward(url)
+                        }
+                    }
+                }
+                transport.webView = tempWv
+                resultMsg.sendToTarget()
                 return true
             }
         }
@@ -501,15 +544,13 @@ class WebViewAutomationEngine(
                   var bodyLower = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
                   if (bodyLower.includes('you are not allowed to access this page at this time')) return '__META_ACCESS_DENIED__';
                   var roots = [document];
-                  (function collect(root) {
-                    var all = root.querySelectorAll('*');
-                    for (var i = 0; i < all.length; i++) {
-                      if (all[i].shadowRoot) {
-                        roots.push(all[i].shadowRoot);
-                        collect(all[i].shadowRoot);
-                      }
+                  try {
+                    var maybeHost = document.querySelectorAll('*');
+                    var cap = Math.min(maybeHost.length, 450);
+                    for (var hi = 0; hi < cap; hi++) {
+                      if (maybeHost[hi].shadowRoot) roots.push(maybeHost[hi].shadowRoot);
                     }
-                  })(document);
+                  } catch(e) {}
                   var queryDeep = function(sel) {
                     var out = [];
                     for (var r = 0; r < roots.length; r++) {
@@ -520,23 +561,20 @@ class WebViewAutomationEngine(
                     }
                     return out;
                   };
+                  var vv = window.visualViewport;
+                  var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
                   var isVisible = function(node) {
                     if (!node || !node.isConnected) return false;
+                    if (node.getClientRects && node.getClientRects().length === 0) return false;
                     var r = node.getBoundingClientRect();
                     if (!r || r.width < 2 || r.height < 2) return false;
-                    var vv = window.visualViewport;
-                    var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
                     if (r.right <= 2 || r.left >= vw - 2) return false;
                     if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
                     var cur = node;
-                    while (cur && cur.nodeType === 1) {
+                    for (var depth = 0; depth < 6 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; depth++) {
                       try {
                         var st = window.getComputedStyle(cur);
                         if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
-                        if (cur !== node && (st.overflow === 'hidden' || st.overflowX === 'hidden' || st.overflowY === 'hidden')) {
-                          var cr = cur.getBoundingClientRect();
-                          if (cr.width <= 2 || cr.height <= 2) return false;
-                        }
                       } catch(e) {}
                       cur = cur.parentElement;
                     }
@@ -547,18 +585,18 @@ class WebViewAutomationEngine(
                       .replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
                   };
                   var interactiveNodes = null;
-                  var textNodes = null;
+                  var allTextCandidates = null;
                   var getInteractive = function() {
                     if (!interactiveNodes) {
                       interactiveNodes = queryDeep('a, button, [role="button"], [role="link"], input[type="button"], input[type="submit"], [tabindex="0"]').filter(isVisible);
                     }
                     return interactiveNodes;
                   };
-                  var getTexts = function() {
-                    if (!textNodes) {
-                      textNodes = queryDeep('h1, h2, h3, h4, p, span, label, div').filter(isVisible);
+                  var getTextCandidates = function() {
+                    if (!allTextCandidates) {
+                      allTextCandidates = queryDeep('h1, h2, h3, h4, p, span, label, div');
                     }
-                    return textNodes;
+                    return allTextCandidates;
                   };
                   for (var tIdx = 0; tIdx < targetList.length; tIdx++) {
                     var target = targetList[tIdx];
@@ -572,7 +610,13 @@ class WebViewAutomationEngine(
                     var needle = String(target).replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!needle) continue;
                     if (getInteractive().some(function(n) { var l = getLabel(n); return l === needle || l.includes(needle); })) return target;
-                    if (bodyLower.includes(needle) && getTexts().some(function(n) { var l = getLabel(n); return l === needle || l.includes(needle); })) return target;
+                    if (bodyLower.includes(needle)) {
+                      var tc = getTextCandidates();
+                      for (var ti = 0; ti < tc.length; ti++) {
+                        var l = getLabel(tc[ti]);
+                        if ((l === needle || l.includes(needle)) && isVisible(tc[ti])) return target;
+                      }
+                    }
                   }
                   return null;
                 })();
@@ -586,7 +630,8 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(95L))
+            val pollGap = if (isPageLoading) 240L else 180L
+            waitTick(rem.coerceAtMost(pollGap))
         }
         return null
     }
@@ -603,15 +648,13 @@ class WebViewAutomationEngine(
                 (function() {
                   var targetList = $targetsJson;
                   var roots = [document];
-                  (function collect(root) {
-                    var all = root.querySelectorAll('*');
-                    for (var i = 0; i < all.length; i++) {
-                      if (all[i].shadowRoot) {
-                        roots.push(all[i].shadowRoot);
-                        collect(all[i].shadowRoot);
-                      }
+                  try {
+                    var maybeHost = document.querySelectorAll('*');
+                    var cap = Math.min(maybeHost.length, 450);
+                    for (var hi = 0; hi < cap; hi++) {
+                      if (maybeHost[hi].shadowRoot) roots.push(maybeHost[hi].shadowRoot);
                     }
-                  })(document);
+                  } catch(e) {}
                   var queryDeep = function(sel) {
                     var out = [];
                     for (var r = 0; r < roots.length; r++) {
@@ -622,23 +665,20 @@ class WebViewAutomationEngine(
                     }
                     return out;
                   };
+                  var vv0 = window.visualViewport;
+                  var vw0 = (vv0 && vv0.width > 0) ? vv0.width : (window.innerWidth || 1080);
                   var isVisible = function(node) {
                     if (!node || !node.isConnected) return false;
+                    if (node.getClientRects && node.getClientRects().length === 0) return false;
                     var r = node.getBoundingClientRect();
                     if (!r || r.width < 2 || r.height < 2) return false;
-                    var vv = window.visualViewport;
-                    var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
-                    if (r.right <= 2 || r.left >= vw - 2) return false;
+                    if (r.right <= 2 || r.left >= vw0 - 2) return false;
                     if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
                     var cur = node;
-                    while (cur && cur.nodeType === 1) {
+                    for (var depth = 0; depth < 6 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; depth++) {
                       try {
                         var st = window.getComputedStyle(cur);
                         if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
-                        if (cur !== node && (st.overflow === 'hidden' || st.overflowX === 'hidden' || st.overflowY === 'hidden')) {
-                          var cr = cur.getBoundingClientRect();
-                          if (cr.width <= 2 || cr.height <= 2) return false;
-                        }
                       } catch(e) {}
                       cur = cur.parentElement;
                     }
@@ -705,15 +745,21 @@ class WebViewAutomationEngine(
                     var incHits = interactive.filter(function(n) { return getLabel(n).includes(n2); });
                     if (incHits.length > 0) { el = pickSmallest(incHits); break; }
                   }
-                  var fb = null;
+                  var fbRaw = null;
                   for (var k = 0; k < targetList.length && !el; k++) {
                     var t3 = targetList[k];
                     if (!t3) continue;
                     var n3 = String(t3).replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!n3) continue;
-                    if (!fb) fb = queryDeep('span, div, label, p').filter(isVisible);
-                    var fbExact = fb.filter(function(n) { return getLabel(n) === n3; });
-                    var fbInc = fb.filter(function(n) { return getLabel(n).includes(n3); });
+                    if (!fbRaw) fbRaw = queryDeep('span, div, label, p');
+                    var fbExact = [];
+                    var fbInc = [];
+                    for (var fi = 0; fi < fbRaw.length; fi++) {
+                      var fn = fbRaw[fi];
+                      var fl = getLabel(fn);
+                      if (fl === n3) { if (isVisible(fn)) fbExact.push(fn); }
+                      else if (fl.includes(n3)) { if (isVisible(fn)) fbInc.push(fn); }
+                    }
                     var hit = pickSmallest(fbExact) || pickSmallest(fbInc);
                     if (hit) {
                       var ancestor = hit.closest(clickableClosest);
@@ -757,11 +803,13 @@ class WebViewAutomationEngine(
                   try { clickable.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                   clickable.dispatchEvent(new MouseEvent('mouseup', opts));
                   clickable.click();
+                  var linkEl = clickable.tagName === 'A' ? clickable : (clickable.querySelector('a[href]') || (clickable.closest && clickable.closest('a[href]')));
+                  var resolvedHref = (linkEl && (linkEl.href || linkEl.getAttribute('href'))) || clickable.href || clickable.getAttribute('href') || '';
                   return JSON.stringify({
                     ok: true,
                     tag: clickable.tagName || '',
                     text: (clickable.innerText || clickable.textContent || '').trim().slice(0, 60),
-                    href: clickable.href || clickable.getAttribute('href') || '',
+                    href: resolvedHref,
                     cx: cx,
                     cy: cy,
                     iw: iw,
@@ -778,7 +826,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(95L))
+            waitTick(rem.coerceAtMost(160L))
         }
         throw IllegalStateException(lastError)
     }
@@ -1312,6 +1360,14 @@ class WebViewAutomationEngine(
             }
             wv.dispatchTouchEvent(up)
             up.recycle()
+        }
+    }
+
+    private suspend fun pressEnterOnWebView() {
+        val wv = webView ?: return
+        withContext(Dispatchers.Main) {
+            wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
     }
 
@@ -2725,8 +2781,8 @@ class WebViewAutomationEngine(
                     if (clickRes != null) {
                         val href = clickRes.optString("href")
                         onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/6].", false)
-                        waitTick(550L)
-                        if (waitForElement(nextTargets, 1900L) != null) {
+                        waitTick(600L)
+                        if (waitForElement(nextTargets, 2200L) != null) {
                             opened = true
                             break
                         }
@@ -2734,7 +2790,7 @@ class WebViewAutomationEngine(
                         val midUrl = getWebViewUrl()
                         if (!midUrl.contains("auth.meta.com", ignoreCase = true) &&
                             !isPageLoading &&
-                            waitForElement(loginTargets, 140L) != null
+                            waitForElement(loginTargets, 180L) != null
                         ) {
                             val cx = clickRes.optDouble("cx", -1.0)
                             val cy = clickRes.optDouble("cy", -1.0)
@@ -2742,16 +2798,27 @@ class WebViewAutomationEngine(
                             val ih = clickRes.optDouble("ih", 0.0)
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(650L)
+                            }
+                            if (tapAttempt >= 2 &&
+                                waitForElement(nextTargets, 1200L) == null &&
+                                !getWebViewUrl().contains("auth.meta.com", ignoreCase = true) &&
+                                !isPageLoading
+                            ) {
+                                pressEnterOnWebView()
                                 waitTick(550L)
                             }
                         }
-                        if (waitForElement(nextTargets, 2500L) != null) {
+                        if (waitForElement(nextTargets, 2400L) != null) {
                             opened = true
                             break
                         }
                         val curUrlAfter = getWebViewUrl()
-                        if (href.contains("auth.meta.com") && !curUrlAfter.contains("auth.meta.com", ignoreCase = true)) {
-                            navigateAndWait(href, 550L)
+                        if ((href.contains("auth.meta.com") || href.contains("/login")) &&
+                            !curUrlAfter.contains("auth.meta.com", ignoreCase = true)
+                        ) {
+                            val targetNav = if (href.startsWith("/")) "https://www.meta.ai$href" else href
+                            navigateAndWait(targetNav, 550L)
                             if (waitForElement(nextTargets, 3500L) != null) {
                                 opened = true
                                 break
