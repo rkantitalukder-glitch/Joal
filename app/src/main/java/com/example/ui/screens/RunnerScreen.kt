@@ -71,7 +71,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -103,11 +102,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
-import com.example.model.AutomationMode
 import com.example.model.Country2Fa
 import com.example.model.RunnerTabUiState
 import com.example.model.TelegramChannelConfig
 import com.example.ui.components.TopTelegramChannelBar
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberSecondary
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.CyanBright
@@ -115,7 +115,6 @@ import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldContainer
-import com.example.ui.theme.EmeraldOnContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.MidnightBg
 import com.example.ui.theme.MidnightDeep
@@ -123,6 +122,9 @@ import com.example.ui.theme.MidnightOutline
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.MidnightSurfaceElevated
 import com.example.ui.theme.MidnightSurfaceVariant
+import com.example.ui.theme.VioletBright
+import com.example.ui.theme.VioletContainer
+import com.example.ui.theme.VioletPrimary
 import kotlin.math.roundToInt
 
 private fun Context.dpPx(dp: Float): Int =
@@ -147,15 +149,17 @@ private class TabWebContainer(
     private val focusBtn: TextView
     private val borderDrawable: GradientDrawable
 
-    private val accentColor: Int = if (tabIndex == 0) {
-        AndroidColor.parseColor("#10B981")
-    } else {
-        AndroidColor.parseColor("#22D3EE")
+    private val accentColor: Int = when (tabIndex) {
+        0 -> AndroidColor.parseColor("#10B981")
+        1 -> AndroidColor.parseColor("#22D3EE")
+        2 -> AndroidColor.parseColor("#F59E0B")
+        else -> AndroidColor.parseColor("#A78BFA")
     }
-    private val accentFillColor: Int = if (tabIndex == 0) {
-        AndroidColor.parseColor("#143B2E")
-    } else {
-        AndroidColor.parseColor("#103242")
+    private val accentFillColor: Int = when (tabIndex) {
+        0 -> AndroidColor.parseColor("#143B2E")
+        1 -> AndroidColor.parseColor("#103242")
+        2 -> AndroidColor.parseColor("#3D2506")
+        else -> AndroidColor.parseColor("#2B1A4A")
     }
 
     init {
@@ -166,7 +170,7 @@ private class TabWebContainer(
 
         borderDrawable = GradientDrawable().apply {
             setColor(AndroidColor.parseColor("#030711"))
-            cornerRadius = context.dpPx(12f).toFloat()
+            cornerRadius = context.dpPx(10f).toFloat()
             setStroke(context.dpPx(1.25f), AndroidColor.parseColor("#1F2B3E"))
         }
         background = borderDrawable
@@ -175,8 +179,8 @@ private class TabWebContainer(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(AndroidColor.parseColor("#0D1526"))
-            setPadding(context.dpPx(8f), context.dpPx(2f), context.dpPx(6f), context.dpPx(2f))
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(30f))
+            setPadding(context.dpPx(5f), context.dpPx(2f), context.dpPx(4f), context.dpPx(2f))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(26f))
             setOnClickListener { onSelectPane?.invoke() }
         }
 
@@ -185,38 +189,38 @@ private class TabWebContainer(
                 shape = GradientDrawable.OVAL
                 setColor(AndroidColor.parseColor("#64748B"))
             }
-            layoutParams = LayoutParams(context.dpPx(7f), context.dpPx(7f)).apply {
-                marginEnd = context.dpPx(6f)
+            layoutParams = LayoutParams(context.dpPx(6f), context.dpPx(6f)).apply {
+                marginEnd = context.dpPx(4f)
             }
         }
 
         titleView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(AndroidColor.parseColor("#E2E8F0"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            text = "TAB ${tabIndex + 1} • Idle"
+            text = "T${tabIndex + 1} • Idle"
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dpPx(6f)
+                marginEnd = context.dpPx(3f)
             }
         }
 
         countPill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(accentColor)
-            setPadding(context.dpPx(6f), context.dpPx(2f), context.dpPx(6f), context.dpPx(2f))
+            setPadding(context.dpPx(4f), context.dpPx(1f), context.dpPx(4f), context.dpPx(1f))
             background = GradientDrawable().apply {
                 setColor(accentFillColor)
-                cornerRadius = context.dpPx(6f).toFloat()
+                cornerRadius = context.dpPx(5f).toFloat()
             }
             text = "0"
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = context.dpPx(5f)
+                marginEnd = context.dpPx(3f)
             }
         }
 
@@ -275,21 +279,21 @@ private class TabWebContainer(
         onClick: () -> Unit
     ): TextView = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         setTextColor(fgColor)
-        setPadding(context.dpPx(7f), context.dpPx(3f), context.dpPx(7f), context.dpPx(3f))
-        minWidth = context.dpPx(36f)
+        setPadding(context.dpPx(4f), context.dpPx(2f), context.dpPx(4f), context.dpPx(2f))
+        minWidth = context.dpPx(24f)
         background = GradientDrawable().apply {
             setColor(bgColor)
-            cornerRadius = context.dpPx(6f).toFloat()
+            cornerRadius = context.dpPx(5f).toFloat()
         }
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
-            marginStart = context.dpPx(4f)
+            marginStart = context.dpPx(2.5f)
         }
         setOnClickListener { onClick() }
     }
@@ -299,17 +303,8 @@ private class TabWebContainer(
         isSelected: Boolean,
         isSplitView: Boolean
     ) {
-        val stepText = if (tab.isRunning) {
-            if (tab.totalSteps > 0) "${tab.currentStep.label} (${tab.stepIndex}/${tab.totalSteps})" else tab.currentStep.label
-        } else {
-            "Idle"
-        }
-        val mailHint = tab.activeEmail.substringBefore("@").takeIf { tab.isRunning && it.isNotBlank() }
-        titleView.text = if (mailHint != null) {
-            "T${tabIndex + 1} • $stepText • $mailHint"
-        } else {
-            "T${tabIndex + 1} • $stepText"
-        }
+        val stepText = if (tab.isRunning) tab.currentStep.label else "Idle"
+        titleView.text = "T${tabIndex + 1} • $stepText"
         countPill.text = "${tab.completedCount}"
 
         (statusDot.background as? GradientDrawable)?.setColor(
@@ -322,8 +317,8 @@ private class TabWebContainer(
 
         val strokeColor = when {
             tab.isRunning && isSelected -> accentColor
-            tab.isRunning -> ColorMix(accentColor, 0.72f)
-            isSelected -> ColorMix(accentColor, 0.55f)
+            tab.isRunning -> colorMix(accentColor, 0.72f)
+            isSelected -> colorMix(accentColor, 0.55f)
             else -> AndroidColor.parseColor("#1F2B3E")
         }
         borderDrawable.setStroke(
@@ -341,10 +336,10 @@ private class TabWebContainer(
 
         wipeBtn.isEnabled = !tab.isRunning
         wipeBtn.alpha = if (tab.isRunning) 0.35f else 1f
-        focusBtn.text = if (isSplitView) "Zoom" else "Split"
+        focusBtn.text = if (isSplitView) "Zoom" else "Grid"
     }
 
-    private fun ColorMix(color: Int, alphaFraction: Float): Int {
+    private fun colorMix(color: Int, alphaFraction: Float): Int {
         val a = (255 * alphaFraction).roundToInt().coerceIn(0, 255)
         return AndroidColor.argb(a, AndroidColor.red(color), AndroidColor.green(color), AndroidColor.blue(color))
     }
@@ -352,7 +347,7 @@ private class TabWebContainer(
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = !allowUserTouch
 }
 
-private class DualWebViewHost(
+private class MultiWebViewHost(
     val root: FrameLayout,
     val containers: List<TabWebContainer>,
     val webViews: MutableList<WebView?>,
@@ -361,8 +356,8 @@ private class DualWebViewHost(
     var safeIndex: Int = 0
 )
 
-private fun layoutDualContainers(
-    host: DualWebViewHost,
+private fun layoutMultiContainers(
+    host: MultiWebViewHost,
     isSplitView: Boolean,
     safeIndex: Int
 ) {
@@ -373,32 +368,23 @@ private fun layoutDualContainers(
     if (w <= 0 || h <= 0) return
 
     val density = host.root.resources.displayMetrics.density
-    val gapPx = (6f * density).roundToInt()
-    val wideThresholdPx = (600f * density).roundToInt()
-    val landscapeMinPx = (500f * density).roundToInt()
-    val isSideBySide = w >= wideThresholdPx || (w > h && w >= landscapeMinPx)
+    val gapPx = (5f * density).roundToInt()
 
-    if (isSplitView) {
-        val first = host.containers.getOrNull(0) ?: return
-        val second = host.containers.getOrNull(1) ?: return
-        first.alpha = 1f
-        second.alpha = 1f
-        first.visibility = View.VISIBLE
-        second.visibility = View.VISIBLE
-        first.allowUserTouch = true
-        second.allowUserTouch = true
+    if (isSplitView && host.containers.size >= 4) {
+        val colW = ((w - gapPx) / 2).coerceAtLeast(1)
+        val rightW = (w - colW - gapPx).coerceAtLeast(1)
+        val rowH = ((h - gapPx) / 2).coerceAtLeast(1)
+        val bottomH = (h - rowH - gapPx).coerceAtLeast(1)
 
-        if (isSideBySide) {
-            val leftW = ((w - gapPx) / 2).coerceAtLeast(1)
-            val rightW = (w - leftW - gapPx).coerceAtLeast(1)
-            applyBoundsIfChanged(first, leftW, h, 0, 0)
-            applyBoundsIfChanged(second, rightW, h, leftW + gapPx, 0)
-        } else {
-            val topH = ((h - gapPx) / 2).coerceAtLeast(1)
-            val bottomH = (h - topH - gapPx).coerceAtLeast(1)
-            applyBoundsIfChanged(first, w, topH, 0, 0)
-            applyBoundsIfChanged(second, w, bottomH, 0, topH + gapPx)
+        host.containers.forEach { container ->
+            container.alpha = 1f
+            container.visibility = View.VISIBLE
+            container.allowUserTouch = true
         }
+        applyBoundsIfChanged(host.containers[0], colW, rowH, 0, 0)
+        applyBoundsIfChanged(host.containers[1], rightW, rowH, colW + gapPx, 0)
+        applyBoundsIfChanged(host.containers[2], colW, bottomH, 0, rowH + gapPx)
+        applyBoundsIfChanged(host.containers[3], rightW, bottomH, colW + gapPx, rowH + gapPx)
     } else {
         host.containers.forEachIndexed { idx, container ->
             val isSelected = idx == safeIndex
@@ -440,7 +426,6 @@ fun RunnerScreen(
     tabWebViewEpochs: List<Int>,
     savedPassword: String,
     selectedCountry: Country2Fa,
-    selectedMode: AutomationMode = AutomationMode.MUSE_TO_META,
     telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
     hasJoinedTelegram: Boolean = false,
     onTelegramOpened: (String) -> Unit = {},
@@ -449,10 +434,9 @@ fun RunnerScreen(
     onDetachWebView: (Int, WebView) -> Unit,
     onPasswordChange: (String) -> Unit,
     onCountryChange: (Country2Fa) -> Unit,
-    onModeChange: (AutomationMode) -> Unit = {},
     onStartTab: (Int, String, Country2Fa) -> Unit,
     onStopTab: (Int) -> Unit,
-    onStartBoth: (String, Country2Fa) -> Unit,
+    onStartAll: (String, Country2Fa) -> Unit,
     onStopAll: () -> Unit,
     onWipeTab: (Int) -> Unit,
     onClearTabLogs: (Int) -> Unit,
@@ -461,9 +445,9 @@ fun RunnerScreen(
     val safeIndex = activeTabIndex.coerceIn(0, (tabStates.size - 1).coerceAtLeast(0))
     val activeTab = tabStates.getOrNull(safeIndex) ?: RunnerTabUiState(tabIndex = 0, title = "Tab 1")
     val anyTabRunning = tabStates.any { it.isRunning }
-    val bothTabsRunning = tabStates.size >= 2 && tabStates.all { it.isRunning }
+    val allTabsRunning = tabStates.isNotEmpty() && tabStates.all { it.isRunning }
 
-    var hostHolder by remember { mutableStateOf<DualWebViewHost?>(null) }
+    var hostHolder by remember { mutableStateOf<MultiWebViewHost?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -518,9 +502,24 @@ fun RunnerScreen(
         }
     }
 
-    val tabAccent = if (safeIndex == 0) EmeraldPrimary else CyanTertiary
-    val tabAccentBright = if (safeIndex == 0) EmeraldBright else CyanBright
-    val tabContainerAccent = if (safeIndex == 0) EmeraldContainer else CyanContainer
+    val tabAccent = when (safeIndex) {
+        0 -> EmeraldPrimary
+        1 -> CyanTertiary
+        2 -> AmberSecondary
+        else -> VioletPrimary
+    }
+    val tabAccentBright = when (safeIndex) {
+        0 -> EmeraldBright
+        1 -> CyanBright
+        2 -> AmberBright
+        else -> VioletBright
+    }
+    val tabContainerAccent = when (safeIndex) {
+        0 -> EmeraldContainer
+        1 -> CyanContainer
+        2 -> AmberContainer
+        else -> VioletContainer
+    }
 
     Column(
         modifier = modifier
@@ -540,7 +539,7 @@ fun RunnerScreen(
             )
         }
 
-        // Dual-Tab Status Dock + 2x Run / Stop All
+        // 4-Tab Status Dock (2x2 Grid) + 4x Run / Stop All
         val dockShape = RoundedCornerShape(16.dp)
         Row(
             modifier = Modifier
@@ -554,161 +553,158 @@ fun RunnerScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(dockShape)
                     .background(MidnightSurface)
                     .border(1.dp, MidnightOutline.copy(alpha = 0.65f), dockShape)
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                tabStates.forEach { tab ->
-                    val isSelected = tab.tabIndex == safeIndex
-                    val accent = if (tab.tabIndex == 0) EmeraldPrimary else CyanTertiary
-                    val accentBright = if (tab.tabIndex == 0) EmeraldBright else CyanBright
-                    val borderColor by animateColorAsState(
-                        targetValue = when {
-                            isSelected -> accent.copy(alpha = 0.85f)
-                            tab.isRunning -> accent.copy(alpha = 0.48f)
-                            else -> Color.Transparent
-                        },
-                        animationSpec = tween(220),
-                        label = "tab_border_${tab.tabIndex}"
-                    )
-                    val cardShape = RoundedCornerShape(12.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(cardShape)
-                            .background(
-                                if (isSelected) {
-                                    Brush.verticalGradient(
-                                        listOf(MidnightSurfaceElevated, MidnightSurfaceVariant.copy(alpha = 0.85f))
-                                    )
-                                } else {
-                                    Brush.verticalGradient(
-                                        listOf(MidnightDeep.copy(alpha = 0.65f), MidnightDeep.copy(alpha = 0.45f))
-                                    )
-                                }
-                            )
-                            .border(1.dp, borderColor, cardShape)
-                            .clickable { onSelectTab(tab.tabIndex) }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                            .testTag("runner_tab_${tab.tabIndex + 1}")
+                tabStates.chunked(2).forEach { rowTabs ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        rowTabs.forEach { tab ->
+                            val isSelected = tab.tabIndex == safeIndex
+                            val accent = when (tab.tabIndex) {
+                                0 -> EmeraldPrimary
+                                1 -> CyanTertiary
+                                2 -> AmberSecondary
+                                else -> VioletPrimary
+                            }
+                            val accentBright = when (tab.tabIndex) {
+                                0 -> EmeraldBright
+                                1 -> CyanBright
+                                2 -> AmberBright
+                                else -> VioletBright
+                            }
+                            val borderColor by animateColorAsState(
+                                targetValue = when {
+                                    isSelected -> accent.copy(alpha = 0.85f)
+                                    tab.isRunning -> accent.copy(alpha = 0.48f)
+                                    else -> Color.Transparent
+                                },
+                                animationSpec = tween(220),
+                                label = "tab_border_${tab.tabIndex}"
+                            )
+                            val cardShape = RoundedCornerShape(10.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(cardShape)
+                                    .background(
+                                        if (isSelected) {
+                                            Brush.verticalGradient(
+                                                listOf(MidnightSurfaceElevated, MidnightSurfaceVariant.copy(alpha = 0.85f))
+                                            )
+                                        } else {
+                                            Brush.verticalGradient(
+                                                listOf(MidnightDeep.copy(alpha = 0.65f), MidnightDeep.copy(alpha = 0.45f))
+                                            )
+                                        }
+                                    )
+                                    .border(1.dp, borderColor, cardShape)
+                                    .clickable { onSelectTab(tab.tabIndex) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                                    .testTag("runner_tab_${tab.tabIndex + 1}"),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .alpha(if (tab.isRunning) pulseAlpha else 1f)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    tab.isRunning -> accentBright
-                                                    tab.lastError != null -> AmberSecondary
-                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                                }
-                                            )
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = tab.title,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp
-                                            ),
-                                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .alpha(if (tab.isRunning) pulseAlpha else 1f)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        tab.isRunning -> accentBright
+                                                        tab.lastError != null -> AmberSecondary
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                                    }
+                                                )
                                         )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tab.title,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp
+                                                ),
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = if (tab.isRunning) tab.currentStep.label else "Idle",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                color = if (tab.isRunning) accentBright else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = accent.copy(alpha = if (isSelected) 0.22f else 0.12f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
                                         Text(
-                                            text = when {
-                                                tab.isRunning && tab.totalSteps > 0 ->
-                                                    "${tab.stepIndex}/${tab.totalSteps} • ${tab.currentStep.label}"
-                                                tab.isRunning -> tab.currentStep.label
-                                                else -> "Idle"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                            color = if (tab.isRunning) accentBright else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = "${tab.completedCount}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = accentBright,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
-                                Surface(
-                                    color = accent.copy(alpha = if (isSelected) 0.22f else 0.12f),
-                                    shape = RoundedCornerShape(7.dp)
-                                ) {
-                                    Text(
-                                        text = "${tab.completedCount}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = accentBright,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-
-                            if (tab.isRunning && tab.totalSteps > 0) {
-                                LinearProgressIndicator(
-                                    progress = { tab.progressFraction },
-                                    color = accentBright,
-                                    trackColor = MidnightOutline.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(2.5.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                )
                             }
                         }
                     }
                 }
             }
 
-            // 2x Run / Stop All quick batch button
+            // 4x Run / Stop All quick batch button
             val batchShape = RoundedCornerShape(14.dp)
             Button(
                 onClick = {
-                    if (bothTabsRunning) {
+                    if (allTabsRunning) {
                         onStopAll()
                     } else {
-                        onStartBoth(passwordText, selectedCountry)
+                        onStartAll(passwordText, selectedCountry)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (bothTabsRunning) CrimsonError else EmeraldPrimary,
-                    contentColor = if (bothTabsRunning) Color.White else MaterialTheme.colorScheme.onPrimary
+                    containerColor = if (allTabsRunning) CrimsonError else EmeraldPrimary,
+                    contentColor = if (allTabsRunning) Color.White else MaterialTheme.colorScheme.onPrimary
                 ),
                 shape = batchShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp),
                 modifier = Modifier
-                    .heightIn(min = 56.dp)
-                    .testTag(if (bothTabsRunning) "runner_stop_all_button" else "runner_start_both_button")
+                    .heightIn(min = 96.dp)
+                    .testTag(if (allTabsRunning) "runner_stop_all_button" else "runner_start_all_button")
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = if (bothTabsRunning) Icons.Rounded.Stop else Icons.Rounded.Bolt,
-                        contentDescription = if (bothTabsRunning) "Stop all tabs" else "Start both tabs",
-                        modifier = Modifier.size(16.dp)
+                        imageVector = if (allTabsRunning) Icons.Rounded.Stop else Icons.Rounded.Bolt,
+                        contentDescription = if (allTabsRunning) "Stop all tabs" else "Start all 4 tabs",
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (bothTabsRunning) "Stop All" else "2x Run",
+                        text = if (allTabsRunning) "Stop All" else "4x Run",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         )
                     )
                 }
@@ -794,21 +790,8 @@ fun RunnerScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
-                            val headerTitle = if (activeTab.isRunning && activeTab.totalSteps > 0) {
-                                "${activeTab.currentStep.label} (${activeTab.stepIndex}/${activeTab.totalSteps})"
-                            } else {
-                                activeTab.currentStep.label
-                            }
-                            val headerSubtitle = when {
-                                activeTab.isRunning && activeTab.activeEmail.isNotBlank() ->
-                                    "${selectedMode.label} • ${activeTab.activeEmail}"
-                                activeTab.currentWebUrl.isNotBlank() && activeTab.currentWebUrl != "about:blank" ->
-                                    activeTab.currentWebUrl
-                                else ->
-                                    "${selectedMode.label} • ${selectedCountry.code} ${selectedCountry.dialCode}"
-                            }
                             Text(
-                                text = headerTitle,
+                                text = activeTab.currentStep.label,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
@@ -818,7 +801,7 @@ fun RunnerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = headerSubtitle,
+                                text = activeTab.currentWebUrl.ifBlank { "${selectedCountry.code} ${selectedCountry.dialCode} • 4x Grid Ready" },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -831,7 +814,7 @@ fun RunnerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        // Split View / Focus Mode toggle
+                        // 4x Grid / Focus Mode toggle
                         Surface(
                             color = if (isSplitView) EmeraldContainer.copy(alpha = 0.65f) else CyanContainer.copy(alpha = 0.65f),
                             shape = RoundedCornerShape(10.dp),
@@ -853,12 +836,12 @@ fun RunnerScreen(
                             ) {
                                 Icon(
                                     imageVector = if (isSplitView) Icons.Rounded.Splitscreen else Icons.Rounded.Fullscreen,
-                                    contentDescription = if (isSplitView) "Split screen active, tap for focus view" else "Focus view active, tap for split screen",
+                                    contentDescription = if (isSplitView) "4x grid active, tap for focus view" else "Focus view active, tap for 4x grid",
                                     tint = if (isSplitView) EmeraldBright else CyanBright,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = if (isSplitView) "Split" else "Focus",
+                                    text = if (isSplitView) "4x Grid" else "Focus",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (isSplitView) EmeraldBright else CyanBright
                                 )
@@ -911,81 +894,6 @@ fun RunnerScreen(
 
                 AnimatedVisibility(visible = hudExpanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AutomationMode.entries.forEach { mode ->
-                                val isModeSelected = selectedMode == mode
-                                val modeShape = RoundedCornerShape(12.dp)
-                                Surface(
-                                    color = if (isModeSelected) {
-                                        tabContainerAccent.copy(alpha = 0.85f)
-                                    } else {
-                                        MidnightDeep.copy(alpha = 0.45f)
-                                    },
-                                    shape = modeShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(modeShape)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isModeSelected) {
-                                                tabAccent.copy(alpha = 0.78f)
-                                            } else {
-                                                MidnightOutline.copy(alpha = 0.75f)
-                                            },
-                                            shape = modeShape
-                                        )
-                                        .clickable(enabled = !anyTabRunning) { onModeChange(mode) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        .testTag("mode_chip_${mode.id}")
-                                ) {
-                                    Column(verticalArrangement = Arrangement.Center) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (isModeSelected) {
-                                                            tabAccentBright
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                                        }
-                                                    )
-                                            )
-                                            Text(
-                                                text = mode.label,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = if (isModeSelected) {
-                                                    tabAccentBright
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1
-                                            )
-                                        }
-                                        Text(
-                                            text = mode.subtitle,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                            color = if (isModeSelected) {
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         OutlinedTextField(
                             value = passwordText,
                             onValueChange = {
@@ -1192,7 +1100,7 @@ fun RunnerScreen(
             }
         }
 
-        // Simultaneous Dual-WebView Viewport (both WebViews visible together in Split View, or zoomed in Focus Mode)
+        // Simultaneous 4-WebView Viewport (all 4 WebViews visible together in 2x2 Grid, or zoomed in Focus Mode)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1207,7 +1115,8 @@ fun RunnerScreen(
                         clipToPadding = true
                         setBackgroundColor(AndroidColor.TRANSPARENT)
                     }
-                    val containers = List(2) { idx ->
+                    val tabCount = 4
+                    val containers = List(tabCount) { idx ->
                         TabWebContainer(ctx, idx).apply {
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1216,8 +1125,8 @@ fun RunnerScreen(
                             visibility = View.VISIBLE
                         }
                     }
-                    val webViews = MutableList<WebView?>(2) { null }
-                    val epochs = MutableList(2) { idx -> tabWebViewEpochs.getOrElse(idx) { 0 } }
+                    val webViews = MutableList<WebView?>(tabCount) { null }
+                    val epochs = MutableList(tabCount) { idx -> tabWebViewEpochs.getOrElse(idx) { 0 } }
                     containers.forEachIndexed { idx, container ->
                         val wv = WebView(ctx).apply {
                             layoutParams = FrameLayout.LayoutParams(
@@ -1230,7 +1139,7 @@ fun RunnerScreen(
                         webViews[idx] = wv
                         onAttachWebView(idx, wv)
                     }
-                    val host = DualWebViewHost(
+                    val host = MultiWebViewHost(
                         root = root,
                         containers = containers,
                         webViews = webViews,
@@ -1240,7 +1149,7 @@ fun RunnerScreen(
                     )
                     root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                         root.post {
-                            layoutDualContainers(host, host.isSplitView, host.safeIndex)
+                            layoutMultiContainers(host, host.isSplitView, host.safeIndex)
                         }
                     }
                     hostHolder = host
@@ -1296,7 +1205,7 @@ fun RunnerScreen(
                             isSplitView = isSplitView
                         )
                     }
-                    layoutDualContainers(host, isSplitView, safeIndex)
+                    layoutMultiContainers(host, isSplitView, safeIndex)
                 },
                 onRelease = { _ ->
                     hostHolder?.let { host ->
@@ -1420,7 +1329,7 @@ fun RunnerScreen(
                             if (activeLogs.isEmpty()) {
                                 item {
                                     Text(
-                                        text = "Tab ${safeIndex + 1} ready. Start this tab or tap 2x Run to watch both tabs live.",
+                                        text = "Tab ${safeIndex + 1} ready. Start this tab or tap 4x Run to watch all 4 tabs live.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

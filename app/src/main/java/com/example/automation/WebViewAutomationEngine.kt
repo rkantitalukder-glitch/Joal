@@ -20,7 +20,6 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.example.model.AutomationMode
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.SavedAccountRecord
@@ -79,13 +78,8 @@ class WebViewAutomationEngine(
         var dobDay: Int = 15,
         var username: String = "",
         var displayName: String = "",
-        var museCsrf: String = "",
-        var museNativeApiUsed: Boolean = false,
         var museOtpCode: String = "",
         var preMuseMailIds: Set<String> = emptySet(),
-        var preResetMailIds: Set<String> = emptySet(),
-        var needsClassicSignupFallback: Boolean = false,
-        var sessionCookie: String = "",
         var phone2fa: String = "",
         var phone2faNational: String = "",
         var twoFactorKey: String = "",
@@ -1398,161 +1392,6 @@ class WebViewAutomationEngine(
             delay(160L)
         }
         return false
-    }
-
-    private suspend fun fillAllVisiblePasswordFields(): Boolean {
-        val pwdQuoted = JSONObject.quote(currentPasswordCache)
-        val res = evalJsJson(
-            """
-            (function() {
-              var val = $pwdQuoted;
-              var inputs = Array.from(document.querySelectorAll('input'));
-              var pwds = inputs.filter(function(i) {
-                if (i.disabled || i.readOnly) return false;
-                var cur = i;
-                while (cur && cur.nodeType === 1) {
-                  var st = window.getComputedStyle(cur);
-                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
-                  cur = cur.parentElement;
-                }
-                var r = i.getBoundingClientRect();
-                if (r.width <= 16 || r.height <= 8) return false;
-                var t = (i.type || '').toLowerCase();
-                var meta = ((i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '') + ' ' + (i.name || '')).toLowerCase();
-                return t === 'password' || meta.includes('password');
-              });
-              if (pwds.length === 0) return JSON.stringify({ count: 0, filled: false });
-              var setter = (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') || {}).set;
-              var allOk = true;
-              for (var idx = 0; idx < pwds.length; idx++) {
-                var el = pwds[idx];
-                if (el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'auto' });
-                el.focus();
-                try { if (el._valueTracker && el._valueTracker.setValue) el._valueTracker.setValue('__reset__'); } catch(e) {}
-                if (setter) setter.call(el, val); else el.value = val;
-                try {
-                  el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
-                } catch(e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                if (String(el.value || '') !== val) allOk = false;
-              }
-              return JSON.stringify({ count: pwds.length, filled: allOk });
-            })();
-            """.trimIndent()
-        )
-        if (res != null && res.optInt("count", 0) > 0 && res.optBoolean("filled")) {
-            waitTick(150L)
-            return true
-        }
-        return false
-    }
-
-    private suspend fun extractMuseCsrfCookie(): String {
-        val cmCookie = withContext(Dispatchers.Main) {
-            runCatching {
-                val cm = activeCookieManager()
-                cm.flush()
-                cm.getCookie("https://muse.ai") ?: ""
-            }.getOrDefault("")
-        }
-        val domCookie = evalJsString("(function(){return document.cookie||'';})();") ?: ""
-        val combined = "$cmCookie; $domCookie"
-        val match = Regex("(?:^|;\\s*)hatch_native_auth_csrf=([^;]+)").find(combined)
-        return match?.groupValues?.getOrNull(1)?.trim().orEmpty()
-    }
-
-    private suspend fun collectMetaSessionCookies(): String {
-        return withContext(Dispatchers.Main) {
-            runCatching {
-                val cm = activeCookieManager()
-                cm.flush()
-                val parts = LinkedHashMap<String, String>()
-                listOf(
-                    "https://accountscenter.meta.com",
-                    "https://auth.meta.com",
-                    "https://www.meta.ai"
-                ).forEach { url ->
-                    val raw = cm.getCookie(url).orEmpty()
-                    raw.split(";").forEach { item ->
-                        val trimmed = item.trim()
-                        val eq = trimmed.indexOf('=')
-                        if (eq > 0) {
-                            val k = trimmed.substring(0, eq).trim()
-                            val v = trimmed.substring(eq + 1).trim()
-                            if (k.isNotBlank() && v.isNotBlank()) {
-                                parts[k] = "$k=$v"
-                            }
-                        }
-                    }
-                }
-                parts.values.joinToString("; ")
-            }.getOrDefault("")
-        }
-    }
-
-    private suspend fun postJsonInWebView(
-        url: String,
-        jsonBody: String,
-        csrfToken: String = ""
-    ): JSONObject? {
-        val reqId = "req_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
-        val urlQuoted = JSONObject.quote(url)
-        val bodyQuoted = JSONObject.quote(jsonBody)
-        val csrfQuoted = JSONObject.quote(csrfToken)
-        val started = evalJsString(
-            """
-            (function() {
-              try {
-                window.__autotaskApi = window.__autotaskApi || {};
-                window.__autotaskApi['$reqId'] = null;
-                var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
-                var csrf = $csrfQuoted;
-                if (csrf) {
-                  headers['X-CSRFToken'] = csrf;
-                  headers['X-CSRF-Token'] = csrf;
-                }
-                fetch($urlQuoted, {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: headers,
-                  body: $bodyQuoted
-                }).then(function(resp) {
-                  return resp.text().then(function(txt) {
-                    window.__autotaskApi['$reqId'] = JSON.stringify({
-                      done: true,
-                      ok: resp.ok,
-                      status: resp.status,
-                      body: (txt || '').slice(0, 600)
-                    });
-                  });
-                }).catch(function(err) {
-                  window.__autotaskApi['$reqId'] = JSON.stringify({
-                    done: true,
-                    ok: false,
-                    status: 0,
-                    body: String(err || 'fetch_error')
-                  });
-                });
-                return 'started';
-              } catch(e) {
-                return 'error';
-              }
-            })();
-            """.trimIndent()
-        )
-        if (started != "started") return null
-        val deadline = System.currentTimeMillis() + 9_500L
-        while (System.currentTimeMillis() < deadline) {
-            checkNotStopped()
-            val raw = evalJsString(
-                "(function(){var v=window.__autotaskApi&&window.__autotaskApi['$reqId'];if(v){delete window.__autotaskApi['$reqId'];return v;}return null;})();"
-            )
-            if (!raw.isNullOrBlank() && raw != "null") {
-                return runCatching { JSONObject(raw) }.getOrNull()
-            }
-            waitTick(110L)
-        }
-        return null
     }
 
     private suspend fun fillDobFields(year: Int, month: Int, day: Int) {
@@ -3003,10 +2842,7 @@ class WebViewAutomationEngine(
     suspend fun runAutomationLoop(
         password: String,
         country: Country2Fa,
-        mode: AutomationMode = AutomationMode.MUSE_TO_META,
         onStepChanged: (AutomationStep) -> Unit,
-        onProgressChanged: (Int, Int) -> Unit = { _, _ -> },
-        onEmailChanged: (String) -> Unit = {},
         onLog: (String, Boolean) -> Unit,
         onAccountCompleted: suspend (SavedAccountRecord) -> Unit
     ) {
@@ -3014,14 +2850,7 @@ class WebViewAutomationEngine(
         currentPasswordCache = password
         val ctx = CycleContext(password = password, country = country)
 
-        val museToMetaPrefix = listOf(
-            AutomationStep.MUSE_SEND_OTP,
-            AutomationStep.MUSE_VERIFY_OTP,
-            AutomationStep.META_FORGOT_OPEN,
-            AutomationStep.META_FORGOT_SUBMIT,
-            AutomationStep.META_FORGOT_RESET
-        )
-        val classicMetaPrefix = listOf(
+        val steps = listOf(
             AutomationStep.OPEN_META,
             AutomationStep.CLICK_LOGIN,
             AutomationStep.CLICK_MOBILE_OPTION,
@@ -3036,9 +2865,7 @@ class WebViewAutomationEngine(
             AutomationStep.FILL_MUSE_EMAIL,
             AutomationStep.CLICK_CONTINUE_MUSE,
             AutomationStep.FILL_MUSE_CODE,
-            AutomationStep.WAITLIST_CHECK
-        )
-        val sharedPhase2 = listOf(
+            AutomationStep.WAITLIST_CHECK,
             AutomationStep.OPEN_2FA_URL,
             AutomationStep.CLICK_GET_STARTED,
             AutomationStep.CLICK_SMS_WHATSAPP,
@@ -3058,11 +2885,6 @@ class WebViewAutomationEngine(
             AutomationStep.SAVE_CREDENTIALS,
             AutomationStep.CLEAR_AND_NEXT
         )
-        val steps = if (mode == AutomationMode.MUSE_TO_META) {
-            museToMetaPrefix + sharedPhase2
-        } else {
-            classicMetaPrefix + sharedPhase2
-        }
 
         var consecutiveRateLimits = 0
 
@@ -3073,13 +2895,8 @@ class WebViewAutomationEngine(
             ctx.emailDeleted = false
             ctx.username = ""
             ctx.displayName = ""
-            ctx.museCsrf = ""
-            ctx.museNativeApiUsed = false
             ctx.museOtpCode = ""
             ctx.preMuseMailIds = emptySet()
-            ctx.preResetMailIds = emptySet()
-            ctx.needsClassicSignupFallback = false
-            ctx.sessionCookie = ""
             ctx.phone2fa = ""
             ctx.phone2faNational = ""
             ctx.twoFactorKey = ""
@@ -3088,20 +2905,17 @@ class WebViewAutomationEngine(
             ctx.dobYear = Random.nextInt(1996, 2005)
             ctx.dobMonth = 6
             ctx.dobDay = 15
-            onEmailChanged("")
 
             try {
-                steps.forEachIndexed { idx, step ->
+                for (step in steps) {
                     checkNotStopped()
                     onStepChanged(step)
-                    onProgressChanged(idx + 1, steps.size)
-                    executeStepWithRetry(step, ctx, onEmailChanged, onLog, onAccountCompleted)
+                    executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
                     waitTick(45L)
                 }
                 consecutiveRateLimits = 0
             } catch (e: CancellationException) {
                 onStepChanged(AutomationStep.IDLE)
-                onProgressChanged(0, steps.size)
                 onLog("Automation stopped.", false)
                 return
             } catch (e: PasswordHideResetException) {
@@ -3130,13 +2944,11 @@ class WebViewAutomationEngine(
             }
         }
         onStepChanged(AutomationStep.IDLE)
-        onProgressChanged(0, steps.size)
     }
 
     private suspend fun executeStepWithRetry(
         step: AutomationStep,
         ctx: CycleContext,
-        onEmailChanged: (String) -> Unit,
         onLog: (String, Boolean) -> Unit,
         onAccountCompleted: suspend (SavedAccountRecord) -> Unit
     ) {
@@ -3150,14 +2962,11 @@ class WebViewAutomationEngine(
                     onLog("Retrying ${step.key} (${attempt + 1}/$totalAttempts)...", false)
                     waitTick(backoff)
                 }
-                if (step != AutomationStep.OPEN_META &&
-                    step != AutomationStep.MUSE_SEND_OTP &&
-                    step != AutomationStep.CLEAR_AND_NEXT
-                ) {
+                if (step != AutomationStep.OPEN_META && step != AutomationStep.CLEAR_AND_NEXT) {
                     val (limited, reason) = detectRateLimitOrBlock()
                     if (limited) throw IllegalStateException("Rate limit detected ($reason)")
                 }
-                runStep(step, ctx, onEmailChanged, onLog, onAccountCompleted)
+                runStep(step, ctx, onLog, onAccountCompleted)
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -3176,18 +2985,11 @@ class WebViewAutomationEngine(
     private suspend fun runStep(
         step: AutomationStep,
         ctx: CycleContext,
-        onEmailChanged: (String) -> Unit,
         onLog: (String, Boolean) -> Unit,
         onAccountCompleted: suspend (SavedAccountRecord) -> Unit
     ) {
         when (step) {
             AutomationStep.IDLE, AutomationStep.STARTING -> Unit
-
-            AutomationStep.MUSE_SEND_OTP,
-            AutomationStep.MUSE_VERIFY_OTP,
-            AutomationStep.META_FORGOT_OPEN,
-            AutomationStep.META_FORGOT_SUBMIT,
-            AutomationStep.META_FORGOT_RESET -> runMuseToMetaStep(step, ctx, onEmailChanged, onLog)
 
             AutomationStep.OPEN_META,
             AutomationStep.CLICK_LOGIN,
@@ -3227,359 +3029,6 @@ class WebViewAutomationEngine(
             AutomationStep.RELOGIN_AFTER_DELETE,
             AutomationStep.SAVE_CREDENTIALS,
             AutomationStep.CLEAR_AND_NEXT -> runEmailDeleteAndSaveStep(step, ctx, onLog, onAccountCompleted)
-        }
-    }
-
-    private suspend fun runMuseToMetaStep(
-        step: AutomationStep,
-        ctx: CycleContext,
-        onEmailChanged: (String) -> Unit,
-        onLog: (String, Boolean) -> Unit
-    ) {
-        when (step) {
-            AutomationStep.MUSE_SEND_OTP -> {
-                wipeSessionAndCookies { msg -> onLog(msg, false) }
-                if (!ctx.emailGeneratedInCycle || ctx.email.isBlank()) {
-                    onLog("Step 1: Generating TempMail inbox...", false)
-                    val session = tempMailClient.generateRandomEmail { isStopped }
-                    ctx.email = session.email
-                    ctx.token = session.token
-                    ctx.emailGeneratedInCycle = true
-                    ctx.displayName = "${FIRST_NAMES.random()} ${LAST_NAMES.random()}"
-                    ctx.username = ctx.email.substringBefore("@")
-                    onEmailChanged(ctx.email)
-                    onLog("Generated email: ${ctx.email}", false)
-                }
-
-                onLog("Step 2: Opening https://muse.ai/#weblink ...", false)
-                navigateAndWait("https://muse.ai/#weblink", 240L)
-                waitForElement(
-                    listOf("Mobile number or email", "Log in or create an account", "Continue", "Log in", "Get started") +
-                        EMAIL_INPUT_SELECTORS + MUSE_OTP_ONLY_TARGETS + MUSE_WAITLIST_TARGETS,
-                    POLL_ELEMENT_MS
-                )
-
-                ctx.museCsrf = extractMuseCsrfCookie()
-                ctx.preMuseMailIds = tempMailClient.getInboxMailIds(ctx.email, ctx.token) { isStopped }.toSet()
-
-                val sendBody = JSONObject().put("email", ctx.email).toString()
-                val apiRes = postJsonInWebView(
-                    url = "https://muse.ai/api/auth/native/send-otp",
-                    jsonBody = sendBody,
-                    csrfToken = ctx.museCsrf
-                )
-                if (apiRes != null && apiRes.optBoolean("ok")) {
-                    ctx.museNativeApiUsed = true
-                    onLog("Muse send-otp API OK (CSRF ready).", false)
-                } else {
-                    ctx.museNativeApiUsed = false
-                    val status = apiRes?.optInt("status", 0) ?: 0
-                    onLog("Muse native API status=$status; using Muse WebView form...", false)
-                    runMuseStep(AutomationStep.FILL_MUSE_EMAIL, ctx, onLog)
-                    runMuseStep(AutomationStep.CLICK_CONTINUE_MUSE, ctx, onLog)
-                }
-            }
-
-            AutomationStep.MUSE_VERIFY_OTP -> {
-                if (isMuseWaitlistReached()) {
-                    onLog("Muse account already on waitlist (MUSE_OK).", false)
-                    return
-                }
-                if (!ctx.museNativeApiUsed) {
-                    runMuseStep(AutomationStep.FILL_MUSE_CODE, ctx, onLog)
-                    runMuseStep(AutomationStep.WAITLIST_CHECK, ctx, onLog)
-                    return
-                }
-
-                onLog("Polling inbox for Muse 4-6 digit OTP (${ctx.email})...", false)
-                val code = tempMailClient.waitForCode(
-                    email = ctx.email,
-                    token = ctx.token,
-                    timeoutMs = CODE_TIMEOUT_MS,
-                    excludeIds = ctx.preMuseMailIds,
-                    isAborted = { isStopped }
-                ) ?: throw IllegalStateException("Muse OTP code not received within timeout")
-                ctx.museOtpCode = code
-                onLog("Muse OTP received: $code", false)
-
-                val csrf = extractMuseCsrfCookie().ifBlank { ctx.museCsrf }
-                ctx.museCsrf = csrf
-                val confirmBody = JSONObject()
-                    .put("email", ctx.email)
-                    .put("otp", code)
-                    .put("password", ctx.password)
-                    .toString()
-                val confirmRes = postJsonInWebView(
-                    url = "https://muse.ai/api/auth/native/confirm-otp",
-                    jsonBody = confirmBody,
-                    csrfToken = csrf
-                )
-
-                if (confirmRes != null && confirmRes.optBoolean("ok")) {
-                    val completeBody = JSONObject().put("email", ctx.email).toString()
-                    postJsonInWebView(
-                        url = "https://muse.ai/api/auth/native/register-completion",
-                        jsonBody = completeBody,
-                        csrfToken = csrf
-                    )
-                    ctx.museCsrf = extractMuseCsrfCookie().ifBlank { csrf }
-                    onLog("Muse account confirmed & finalized (MUSE_OK).", false)
-                } else {
-                    val st = confirmRes?.optInt("status", 0) ?: 0
-                    onLog("Muse confirm-otp API status=$st; completing via WebView UI...", false)
-                    runMuseStep(AutomationStep.FILL_MUSE_EMAIL, ctx, onLog)
-                    runMuseStep(AutomationStep.CLICK_CONTINUE_MUSE, ctx, onLog)
-                    runMuseStep(AutomationStep.FILL_MUSE_CODE, ctx, onLog)
-                    runMuseStep(AutomationStep.WAITLIST_CHECK, ctx, onLog)
-                }
-            }
-
-            AutomationStep.META_FORGOT_OPEN -> {
-                ctx.preResetMailIds = tempMailClient.getInboxMailIds(ctx.email, ctx.token) { isStopped }.toSet()
-                onLog("Step 3: Opening https://auth.meta.com/forgot_password/ ...", false)
-                navigateAndWait("https://auth.meta.com/forgot_password/", 260L)
-
-                val cookieBtn = waitForElement(
-                    listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
-                    250L
-                )
-                if (cookieBtn != null) {
-                    runCatching { clickElement(listOf(cookieBtn), 900L) }
-                    waitTick(200L)
-                }
-
-                val ready = waitForElement(
-                    EMAIL_INPUT_SELECTORS + CODE_SCREEN_TARGETS + PASSWORD_SELECTORS + listOf(
-                        "Find your account",
-                        "Forgot password",
-                        "Reset password",
-                        "Enter your email",
-                        "Enter security code",
-                        "Send code",
-                        "Log in"
-                    ),
-                    LONG_POLL_MS
-                ) ?: throw IllegalStateException("Meta forgot_password screen did not load")
-                onLog("Loaded Meta reset screen ($ready).", false)
-            }
-
-            AutomationStep.META_FORGOT_SUBMIT -> {
-                if (ctx.needsClassicSignupFallback) return
-                val curUrl = getWebViewUrl()
-                if (curUrl.contains("accountscenter.meta.com", ignoreCase = true) ||
-                    waitForElement(PASSWORD_SELECTORS + listOf("Create a new password", "Enter a new password"), 140L) != null
-                ) {
-                    return
-                }
-                val nonceTargets = CODE_SCREEN_TARGETS + listOf(
-                    "Enter security code",
-                    "Enter the 6-digit code",
-                    "Check your email",
-                    "We sent a code",
-                    "Enter confirmation code"
-                )
-                if (waitForElement(nonceTargets, 140L) != null) return
-
-                val noAccountTargets = listOf(
-                    "couldn't find your account",
-                    "no account found",
-                    "not associated with an account",
-                    "doesn't match any account",
-                    "can't find your account"
-                )
-                val deliveryOptionTargets = listOf(
-                    "Send code via email",
-                    "Get a code via email",
-                    "Confirm via email",
-                    "Email a link or code",
-                    ctx.email,
-                    ctx.email.lowercase()
-                )
-
-                val deadline = System.currentTimeMillis() + LONG_POLL_MS
-                var submittedEmail = false
-                while (System.currentTimeMillis() < deadline) {
-                    checkNotStopped()
-                    if (waitForElement(nonceTargets, 120L) != null ||
-                        waitForElement(PASSWORD_SELECTORS + listOf("Create a new password", "Enter a new password"), 100L) != null
-                    ) {
-                        return
-                    }
-                    if (waitForElement(noAccountTargets, 100L) != null) {
-                        onLog("Meta forgot_password did not match email yet — switching cleanly to Meta WebView signup...", false)
-                        ctx.needsClassicSignupFallback = true
-                        runMetaClassicSignupWithExistingEmail(ctx, onLog)
-                        return
-                    }
-
-                    val deliveryOpt = waitForElement(deliveryOptionTargets, 110L)
-                    if (deliveryOpt != null && getInputValueBySelectors(EMAIL_INPUT_SELECTORS) == null) {
-                        runCatching { clickElement(listOf(deliveryOpt), 1200L) }
-                        waitTick(140L)
-                        runCatching {
-                            clickElement(listOf("Continue", "Send code", "Next", "Submit", "button[type=\"submit\"]"), 1400L)
-                        }
-                        waitTick(300L)
-                        continue
-                    }
-
-                    val existingEmail = getInputValueBySelectors(EMAIL_INPUT_SELECTORS)
-                    if (existingEmail != null) {
-                        if (existingEmail.trim() != ctx.email.trim()) {
-                            fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
-                            waitTick(120L)
-                        }
-                        val submitRes = runCatching {
-                            clickElement(
-                                listOf("Continue", "Search", "Send code", "Next", "Reset password", "Submit", "button[type=\"submit\"]"),
-                                1500L
-                            )
-                        }.getOrNull()
-                        submittedEmail = true
-                        waitTick(250L)
-                        if (submitRes != null &&
-                            waitForElement(nonceTargets + noAccountTargets + deliveryOptionTargets, 400L) == null
-                        ) {
-                            val cx = submitRes.optDouble("cx", -1.0)
-                            val cy = submitRes.optDouble("cy", -1.0)
-                            val iw = submitRes.optDouble("iw", 0.0)
-                            val ih = submitRes.optDouble("ih", 0.0)
-                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                                tapWebViewAtCssPoint(cx, cy, iw, ih)
-                            }
-                        }
-                        waitTick(280L)
-                        continue
-                    }
-
-                    if (!submittedEmail) {
-                        val forgotLink = waitForElement(listOf("Forgot password?", "Forgotten password?"), 120L)
-                        if (forgotLink != null) {
-                            runCatching { clickElement(listOf(forgotLink), 1200L) }
-                            waitTick(220L)
-                            continue
-                        }
-                    }
-                    waitTick(140L)
-                }
-                throw IllegalStateException("Meta forgot_password nonce request timed out")
-            }
-
-            AutomationStep.META_FORGOT_RESET -> {
-                if (ctx.needsClassicSignupFallback) {
-                    ctx.sessionCookie = collectMetaSessionCookies()
-                    onLog("Meta signup fallback secured (${ctx.username}).", false)
-                    return
-                }
-
-                val newPwdTargets = PASSWORD_SELECTORS + listOf(
-                    "Create a new password",
-                    "Enter a new password",
-                    "Choose a new password",
-                    "New password"
-                )
-
-                if (waitForElement(newPwdTargets, 220L) == null) {
-                    onLog("Polling inbox for Meta reset nonce (${ctx.email})...", false)
-                    val nonce = tempMailClient.waitForCode(
-                        email = ctx.email,
-                        token = ctx.token,
-                        timeoutMs = CODE_TIMEOUT_MS,
-                        excludeIds = ctx.preResetMailIds,
-                        isAborted = { isStopped }
-                    ) ?: throw IllegalStateException("Meta reset nonce not received within timeout")
-                    onLog("Meta reset nonce received: $nonce", false)
-
-                    fillOtpCode(nonce)
-                    waitTick(180L)
-                    clickUntilNextScreen(
-                        clickTargets = listOf("Continue", "Next", "Verify", "Confirm", "Submit", "button[type=\"submit\"]"),
-                        nextTargets = newPwdTargets + listOf("Continue as", "Log in"),
-                        maxClicks = 5,
-                        perClickWaitMs = 2400L,
-                        finalPollMs = LONG_POLL_MS
-                    )
-                }
-
-                if (waitForElement(newPwdTargets, 400L) != null) {
-                    if (!fillAllVisiblePasswordFields()) {
-                        fillPasswordFieldIfVisible()
-                    }
-                    waitTick(140L)
-                    runCatching {
-                        clickElement(
-                            listOf("Continue", "Save", "Change password", "Reset password", "Next", "Submit", "button[type=\"submit\"]"),
-                            1800L
-                        )
-                    }
-                }
-
-                val doneDeadline = System.currentTimeMillis() + 30_000L
-                while (System.currentTimeMillis() < doneDeadline) {
-                    checkNotStopped()
-                    val url = getWebViewUrl()
-                    if (url.contains("accountscenter.meta.com", ignoreCase = true) ||
-                        (url.contains("meta.ai", ignoreCase = true) && !url.contains("auth.meta.com", ignoreCase = true) &&
-                            waitForElement(listOf("Log in", "Sign up"), 100L) == null)
-                    ) {
-                        break
-                    }
-                    if (waitForElement(listOf("Continue as"), 120L) != null) {
-                        runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }
-                        waitTick(300L)
-                        continue
-                    }
-                    if (waitForElement(EMAIL_INPUT_SELECTORS, 100L) != null &&
-                        waitForElement(PASSWORD_SELECTORS, 100L) != null
-                    ) {
-                        fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
-                        fillPasswordFieldIfVisible()
-                        runCatching { clickElement(listOf("Log in", "Login", "Continue", "button[type=\"submit\"]"), 1400L) }
-                        waitTick(350L)
-                        continue
-                    }
-                    if (waitForElement(newPwdTargets, 100L) != null) {
-                        fillAllVisiblePasswordFields()
-                        runCatching {
-                            clickElement(
-                                listOf("Continue", "Save", "Change password", "Reset password", "Next", "Submit", "button[type=\"submit\"]"),
-                                1200L
-                            )
-                        }
-                        waitTick(300L)
-                        continue
-                    }
-                    waitTick(200L)
-                }
-
-                ctx.sessionCookie = collectMetaSessionCookies()
-                onLog("Meta account secured (META_SECURED). Session ready for 2FA.", false)
-            }
-
-            else -> Unit
-        }
-    }
-
-    private suspend fun runMetaClassicSignupWithExistingEmail(
-        ctx: CycleContext,
-        onLog: (String, Boolean) -> Unit
-    ) {
-        val fallbackSteps = listOf(
-            AutomationStep.OPEN_META,
-            AutomationStep.CLICK_LOGIN,
-            AutomationStep.CLICK_MOBILE_OPTION,
-            AutomationStep.FILL_EMAIL,
-            AutomationStep.CLICK_CONTINUE_META,
-            AutomationStep.FILL_DOB_PASSWORD,
-            AutomationStep.CLICK_CONTINUE_META2,
-            AutomationStep.FILL_USERNAME,
-            AutomationStep.CLICK_CONTINUE_META3,
-            AutomationStep.CONFIRM_ACCOUNT_CHECK
-        )
-        for (s in fallbackSteps) {
-            checkNotStopped()
-            runMetaSignupStep(s, ctx, onLog)
-            waitTick(45L)
         }
     }
 
@@ -3995,7 +3444,8 @@ class WebViewAutomationEngine(
                                   cur = cur.parentElement;
                                 }
                                 var br = el.getBoundingClientRect();
-                                return br && br.width >= 120 && br.height >= 28 && br.height <= 120 && br.right > 2 && br.left < vw0 - 2;
+                                var minOptionW = Math.min(120, Math.max(60, vw0 * 0.45));
+                                return br && br.width >= minOptionW && br.height >= 24 && br.height <= 120 && br.right > 2 && br.left < vw0 - 2;
                               };
                               var btns = Array.from(document.querySelectorAll('button, a, [role="button"], [tabindex="0"]')).filter(isVis);
                               var cands = btns.filter(function(b) {
@@ -5597,22 +5047,18 @@ class WebViewAutomationEngine(
                 } else {
                     "${ctx.country.dialCode}${ctx.phone2faNational}"
                 }
-                val capturedCookie = collectMetaSessionCookies().ifBlank { ctx.sessionCookie }
-                val twoFaFlag = if (ctx.twoFactorEnabled || ctx.twoFactorKey.isNotBlank()) "ON" else "PARTIAL"
                 val record = SavedAccountRecord(
                     phone = savedPhone,
                     password = ctx.password,
                     username = ctx.username.ifBlank { "meta_user" },
                     email = if (ctx.emailDeleted) "" else ctx.email,
                     twoFactorKey = ctx.twoFactorKey,
-                    cookie = capturedCookie,
-                    twoFaStatus = twoFaFlag,
                     country = ctx.country.code,
                     dob = "${ctx.dobMonth.toString().padStart(2, '0')}/${ctx.dobDay.toString().padStart(2, '0')}/${ctx.dobYear}",
                     createdAtIso = isoFmt.format(Date())
                 )
                 onAccountCompleted(record)
-                onLog("Saved account: ${record.phone} (${record.username}, 2FA=$twoFaFlag)", false)
+                onLog("Saved account: ${record.phone} (${record.username})", false)
             }
 
             AutomationStep.CLEAR_AND_NEXT -> {

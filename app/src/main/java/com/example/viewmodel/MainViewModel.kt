@@ -15,7 +15,6 @@ import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.model.AutomationLogEntry
-import com.example.model.AutomationMode
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.LicensePlan
@@ -76,10 +75,7 @@ class MainViewModel(
     val activeTabIndex: StateFlow<Int> = _activeTabIndex.asStateFlow()
 
     private val _tabStates = MutableStateFlow(
-        listOf(
-            RunnerTabUiState(tabIndex = 0, title = "Tab 1"),
-            RunnerTabUiState(tabIndex = 1, title = "Tab 2")
-        )
+        List(TAB_COUNT) { idx -> RunnerTabUiState(tabIndex = idx, title = "Tab ${idx + 1}") }
     )
     val tabStates: StateFlow<List<RunnerTabUiState>> = _tabStates.asStateFlow()
 
@@ -91,34 +87,28 @@ class MainViewModel(
         .map { tabs -> tabs.sumOf { it.completedCount } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    private val _tabWebViewEpochs = MutableStateFlow(listOf(0, 0))
+    private val _tabWebViewEpochs = MutableStateFlow(List(TAB_COUNT) { 0 })
     val tabWebViewEpochs: StateFlow<List<Int>> = _tabWebViewEpochs.asStateFlow()
 
     private var logSequence = 0L
-    private val tabJobs = arrayOfNulls<Job>(2)
-    private var dualStartJob: Job? = null
+    private val tabJobs = arrayOfNulls<Job>(TAB_COUNT)
+    private var batchStartJob: Job? = null
 
-    private val engines: List<WebViewAutomationEngine> = listOf(
+    private val engines: List<WebViewAutomationEngine> = List(TAB_COUNT) { idx ->
         WebViewAutomationEngine(
             tempMailClient = TempMailClient(),
-            profileName = "autotask_tab_1",
-            allowSharedCookieWipe = { !_tabStates.value[1].isRunning }
-        ),
-        WebViewAutomationEngine(
-            tempMailClient = TempMailClient(),
-            profileName = "autotask_tab_2",
-            allowSharedCookieWipe = { !_tabStates.value[0].isRunning }
+            profileName = "autotask_tab_${idx + 1}",
+            allowSharedCookieWipe = {
+                _tabStates.value.withIndex().none { (otherIdx, st) -> otherIdx != idx && st.isRunning }
+            }
         )
-    )
+    }
 
     val savedPassword: StateFlow<String> = localAccountStore.accountPassword
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
     val selectedCountry: StateFlow<Country2Fa> = localAccountStore.selectedCountry
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Country2Fa.BD)
-
-    val selectedMode: StateFlow<AutomationMode> = localAccountStore.automationMode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutomationMode.MUSE_TO_META)
 
     val storedLicenseKey: StateFlow<String> = localAccountStore.activeLicenseKey
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -339,19 +329,7 @@ class MainViewModel(
         }
     }
 
-    fun updateAutomationMode(mode: AutomationMode) {
-        viewModelScope.launch {
-            localAccountStore.saveAutomationMode(mode)
-        }
-        _tabStates.update { tabs -> tabs.map { it.copy(mode = mode) } }
-    }
-
-    fun startTab(
-        tabIndex: Int,
-        passwordInput: String,
-        country: Country2Fa,
-        mode: AutomationMode = selectedMode.value
-    ) {
+    fun startTab(tabIndex: Int, passwordInput: String, country: Country2Fa) {
         if (tabIndex !in engines.indices) return
         if (_tabStates.value[tabIndex].isRunning) return
 
@@ -370,18 +348,14 @@ class MainViewModel(
         updateTab(tabIndex) {
             it.copy(
                 isRunning = true,
-                mode = mode,
                 currentStep = AutomationStep.STARTING,
-                stepIndex = 0,
-                totalSteps = 0,
-                activeEmail = "",
                 lastError = null
             )
         }
         val isolationLabel = if (engine.isProfileIsolated()) "isolated profile" else "shared session"
         appendTabLog(
             tabIndex,
-            "Tab ${tabIndex + 1} started [${mode.label}] (${country.displayName} ${country.dialCode}, $isolationLabel).",
+            "Tab ${tabIndex + 1} started (${country.displayName} ${country.dialCode}, $isolationLabel).",
             isError = false
         )
 
@@ -389,20 +363,12 @@ class MainViewModel(
         tabJobs[tabIndex] = viewModelScope.launch {
             localAccountStore.savePassword(cleanPwd)
             localAccountStore.saveCountry(country)
-            localAccountStore.saveAutomationMode(mode)
             try {
                 engine.runAutomationLoop(
                     password = cleanPwd,
                     country = country,
-                    mode = mode,
                     onStepChanged = { step ->
                         updateTab(tabIndex) { it.copy(currentStep = step) }
-                    },
-                    onProgressChanged = { idx, total ->
-                        updateTab(tabIndex) { it.copy(stepIndex = idx, totalSteps = total) }
-                    },
-                    onEmailChanged = { mail ->
-                        updateTab(tabIndex) { it.copy(activeEmail = mail) }
                     },
                     onLog = { msg, err ->
                         appendTabLog(tabIndex, msg, err)
@@ -413,14 +379,7 @@ class MainViewModel(
                     }
                 )
             } finally {
-                updateTab(tabIndex) {
-                    it.copy(
-                        isRunning = false,
-                        currentStep = AutomationStep.IDLE,
-                        stepIndex = 0,
-                        activeEmail = ""
-                    )
-                }
+                updateTab(tabIndex) { it.copy(isRunning = false, currentStep = AutomationStep.IDLE) }
             }
         }
     }
@@ -430,22 +389,11 @@ class MainViewModel(
         engines[tabIndex].requestStop()
         tabJobs[tabIndex]?.cancel()
         tabJobs[tabIndex] = null
-        updateTab(tabIndex) {
-            it.copy(
-                isRunning = false,
-                currentStep = AutomationStep.IDLE,
-                stepIndex = 0,
-                activeEmail = ""
-            )
-        }
+        updateTab(tabIndex) { it.copy(isRunning = false, currentStep = AutomationStep.IDLE) }
         appendTabLog(tabIndex, "Tab ${tabIndex + 1} stopped by user.", isError = false)
     }
 
-    fun startBothTabs(
-        passwordInput: String,
-        country: Country2Fa,
-        mode: AutomationMode = selectedMode.value
-    ) {
+    fun startAllTabs(passwordInput: String, country: Country2Fa) {
         val cleanPwd = passwordInput.trim()
         if (cleanPwd.length < 6) {
             appendTabLog(_activeTabIndex.value, "Password must be at least 6 characters before starting.", isError = true)
@@ -456,21 +404,22 @@ class MainViewModel(
             appendTabLog(_activeTabIndex.value, "Valid active license required to run automation.", isError = true)
             return
         }
-        dualStartJob?.cancel()
-        dualStartJob = viewModelScope.launch {
-            if (!_tabStates.value[0].isRunning) {
-                startTab(0, cleanPwd, country, mode)
-                delay(450L)
-            }
-            if (!_tabStates.value[1].isRunning) {
-                startTab(1, cleanPwd, country, mode)
+        batchStartJob?.cancel()
+        batchStartJob = viewModelScope.launch {
+            for (idx in engines.indices) {
+                if (!_tabStates.value[idx].isRunning) {
+                    startTab(idx, cleanPwd, country)
+                    if (idx < engines.lastIndex) {
+                        delay(450L)
+                    }
+                }
             }
         }
     }
 
     fun stopAllTabs() {
-        dualStartJob?.cancel()
-        dualStartJob = null
+        batchStartJob?.cancel()
+        batchStartJob = null
         for (i in engines.indices) {
             if (_tabStates.value[i].isRunning || tabJobs[i] != null) {
                 stopTab(i)
@@ -541,13 +490,15 @@ class MainViewModel(
     }
 
     override fun onCleared() {
-        dualStartJob?.cancel()
+        batchStartJob?.cancel()
         engines.forEach { it.requestStop() }
         tabJobs.forEach { it?.cancel() }
         super.onCleared()
     }
 
     companion object {
+        const val TAB_COUNT = 4
+
         @SuppressLint("HardwareIds")
         fun resolveDeviceId(context: Context): String {
             val raw = Settings.Secure.getString(

@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.model.AutomationMode
 import com.example.model.Country2Fa
 import com.example.model.SavedAccountRecord
 import kotlinx.coroutines.flow.Flow
@@ -26,7 +25,6 @@ class LocalAccountStore(private val context: Context) {
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
         val ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
         val TELEGRAM_JOINED_URL = stringPreferencesKey("telegram_joined_url")
-        val AUTOMATION_MODE = stringPreferencesKey("automation_mode")
     }
 
     val accountPassword: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
@@ -35,10 +33,6 @@ class LocalAccountStore(private val context: Context) {
 
     val selectedCountry: Flow<Country2Fa> = context.autoTaskDataStore.data.map { prefs ->
         Country2Fa.fromCode(prefs[Keys.SELECTED_COUNTRY])
-    }
-
-    val automationMode: Flow<AutomationMode> = context.autoTaskDataStore.data.map { prefs ->
-        AutomationMode.fromId(prefs[Keys.AUTOMATION_MODE])
     }
 
     val activeLicenseKey: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
@@ -62,12 +56,6 @@ class LocalAccountStore(private val context: Context) {
     suspend fun saveCountry(country: Country2Fa) {
         context.autoTaskDataStore.edit { prefs ->
             prefs[Keys.SELECTED_COUNTRY] = country.code
-        }
-    }
-
-    suspend fun saveAutomationMode(mode: AutomationMode) {
-        context.autoTaskDataStore.edit { prefs ->
-            prefs[Keys.AUTOMATION_MODE] = mode.id
         }
     }
 
@@ -120,8 +108,6 @@ class LocalAccountStore(private val context: Context) {
                             country = obj.optString("country", "BD"),
                             dob = obj.optString("dob", "06/15/1999"),
                             twoFactorKey = obj.optString("twoFactorKey", ""),
-                            cookie = obj.optString("cookie", ""),
-                            twoFaStatus = obj.optString("twoFaStatus", "ON"),
                             createdAtIso = obj.optString("createdAtIso")
                         )
                     )
@@ -144,8 +130,6 @@ class LocalAccountStore(private val context: Context) {
                     put("country", item.country)
                     put("dob", item.dob)
                     put("twoFactorKey", item.twoFactorKey)
-                    put("cookie", item.cookie)
-                    put("twoFaStatus", item.twoFaStatus)
                     put("createdAtIso", item.createdAtIso)
                 }
             )

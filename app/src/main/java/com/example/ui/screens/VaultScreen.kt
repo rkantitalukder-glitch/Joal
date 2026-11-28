@@ -55,10 +55,6 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.export.XlsxExporter
 import com.example.model.SavedAccountRecord
-import com.example.ui.theme.CyanBright
-import com.example.ui.theme.CyanContainer
-import com.example.ui.theme.EmeraldBright
-import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.MidnightBg
 import com.example.ui.theme.MidnightDeep
 import com.example.ui.theme.MidnightOutline
@@ -176,8 +172,6 @@ fun VaultScreen(
                                 add(acc.password)
                                 add(acc.username)
                                 if (acc.twoFactorKey.isNotBlank()) add(acc.twoFactorKey)
-                                add("2FA:${acc.twoFaStatus}")
-                                if (acc.cookie.isNotBlank()) add(acc.cookie)
                             }.joinToString("\t")
                         }
                         clipboard.setText(AnnotatedString(bulkText))
@@ -319,30 +313,6 @@ fun VaultScreen(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
-                                        Surface(
-                                            color = EmeraldContainer.copy(alpha = 0.85f),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = "2FA ${acc.twoFaStatus}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = EmeraldBright,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        if (acc.cookie.isNotBlank()) {
-                                            Surface(
-                                                color = CyanContainer.copy(alpha = 0.85f),
-                                                shape = RoundedCornerShape(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Cookie",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = CyanBright,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
                                         Text(
                                             text = acc.phone,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
@@ -376,7 +346,6 @@ fun VaultScreen(
                                             add(acc.password)
                                             add(acc.username)
                                             if (acc.twoFactorKey.isNotBlank()) add(acc.twoFactorKey)
-                                            if (acc.cookie.isNotBlank()) add(acc.cookie)
                                         }.joinToString("\t")
                                         clipboard.setText(AnnotatedString(copyText))
                                         statusNotice = "Copied ${acc.phone} credentials."
