@@ -15,6 +15,7 @@ import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.model.AutomationLogEntry
+import com.example.model.AutomationMode
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.LicensePlan
@@ -115,6 +116,9 @@ class MainViewModel(
 
     val selectedCountry: StateFlow<Country2Fa> = localAccountStore.selectedCountry
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Country2Fa.BD)
+
+    val selectedMode: StateFlow<AutomationMode> = localAccountStore.automationMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutomationMode.MUSE_TO_META)
 
     val storedLicenseKey: StateFlow<String> = localAccountStore.activeLicenseKey
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -335,7 +339,19 @@ class MainViewModel(
         }
     }
 
-    fun startTab(tabIndex: Int, passwordInput: String, country: Country2Fa) {
+    fun updateAutomationMode(mode: AutomationMode) {
+        viewModelScope.launch {
+            localAccountStore.saveAutomationMode(mode)
+        }
+        _tabStates.update { tabs -> tabs.map { it.copy(mode = mode) } }
+    }
+
+    fun startTab(
+        tabIndex: Int,
+        passwordInput: String,
+        country: Country2Fa,
+        mode: AutomationMode = selectedMode.value
+    ) {
         if (tabIndex !in engines.indices) return
         if (_tabStates.value[tabIndex].isRunning) return
 
@@ -354,14 +370,18 @@ class MainViewModel(
         updateTab(tabIndex) {
             it.copy(
                 isRunning = true,
+                mode = mode,
                 currentStep = AutomationStep.STARTING,
+                stepIndex = 0,
+                totalSteps = 0,
+                activeEmail = "",
                 lastError = null
             )
         }
         val isolationLabel = if (engine.isProfileIsolated()) "isolated profile" else "shared session"
         appendTabLog(
             tabIndex,
-            "Tab ${tabIndex + 1} started (${country.displayName} ${country.dialCode}, $isolationLabel).",
+            "Tab ${tabIndex + 1} started [${mode.label}] (${country.displayName} ${country.dialCode}, $isolationLabel).",
             isError = false
         )
 
@@ -369,12 +389,20 @@ class MainViewModel(
         tabJobs[tabIndex] = viewModelScope.launch {
             localAccountStore.savePassword(cleanPwd)
             localAccountStore.saveCountry(country)
+            localAccountStore.saveAutomationMode(mode)
             try {
                 engine.runAutomationLoop(
                     password = cleanPwd,
                     country = country,
+                    mode = mode,
                     onStepChanged = { step ->
                         updateTab(tabIndex) { it.copy(currentStep = step) }
+                    },
+                    onProgressChanged = { idx, total ->
+                        updateTab(tabIndex) { it.copy(stepIndex = idx, totalSteps = total) }
+                    },
+                    onEmailChanged = { mail ->
+                        updateTab(tabIndex) { it.copy(activeEmail = mail) }
                     },
                     onLog = { msg, err ->
                         appendTabLog(tabIndex, msg, err)
@@ -386,7 +414,12 @@ class MainViewModel(
                 )
             } finally {
                 updateTab(tabIndex) {
-                    it.copy(isRunning = false, currentStep = AutomationStep.IDLE)
+                    it.copy(
+                        isRunning = false,
+                        currentStep = AutomationStep.IDLE,
+                        stepIndex = 0,
+                        activeEmail = ""
+                    )
                 }
             }
         }
@@ -398,12 +431,21 @@ class MainViewModel(
         tabJobs[tabIndex]?.cancel()
         tabJobs[tabIndex] = null
         updateTab(tabIndex) {
-            it.copy(isRunning = false, currentStep = AutomationStep.IDLE)
+            it.copy(
+                isRunning = false,
+                currentStep = AutomationStep.IDLE,
+                stepIndex = 0,
+                activeEmail = ""
+            )
         }
         appendTabLog(tabIndex, "Tab ${tabIndex + 1} stopped by user.", isError = false)
     }
 
-    fun startBothTabs(passwordInput: String, country: Country2Fa) {
+    fun startBothTabs(
+        passwordInput: String,
+        country: Country2Fa,
+        mode: AutomationMode = selectedMode.value
+    ) {
         val cleanPwd = passwordInput.trim()
         if (cleanPwd.length < 6) {
             appendTabLog(_activeTabIndex.value, "Password must be at least 6 characters before starting.", isError = true)
@@ -417,11 +459,11 @@ class MainViewModel(
         dualStartJob?.cancel()
         dualStartJob = viewModelScope.launch {
             if (!_tabStates.value[0].isRunning) {
-                startTab(0, cleanPwd, country)
+                startTab(0, cleanPwd, country, mode)
                 delay(450L)
             }
             if (!_tabStates.value[1].isRunning) {
-                startTab(1, cleanPwd, country)
+                startTab(1, cleanPwd, country, mode)
             }
         }
     }

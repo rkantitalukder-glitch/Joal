@@ -164,6 +164,7 @@ private fun AuthenticatedShell(
     val tabWebViewEpochs by viewModel.tabWebViewEpochs.collectAsStateWithLifecycle()
     val savedPassword by viewModel.savedPassword.collectAsStateWithLifecycle()
     val selectedCountry by viewModel.selectedCountry.collectAsStateWithLifecycle()
+    val selectedMode by viewModel.selectedMode.collectAsStateWithLifecycle()
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(AppTab.RUNNER) }
@@ -387,6 +388,7 @@ private fun AuthenticatedShell(
                             tabWebViewEpochs = tabWebViewEpochs,
                             savedPassword = savedPassword,
                             selectedCountry = selectedCountry,
+                            selectedMode = selectedMode,
                             telegramConfig = telegramConfig,
                             hasJoinedTelegram = hasJoinedTelegram,
                             onTelegramOpened = viewModel::markTelegramChannelJoined,
@@ -395,9 +397,10 @@ private fun AuthenticatedShell(
                             onDetachWebView = viewModel::detachWebView,
                             onPasswordChange = viewModel::updatePassword,
                             onCountryChange = viewModel::updateCountry,
-                            onStartTab = viewModel::startTab,
+                            onModeChange = viewModel::updateAutomationMode,
+                            onStartTab = { idx, pwd, country -> viewModel.startTab(idx, pwd, country, selectedMode) },
                             onStopTab = viewModel::stopTab,
-                            onStartBoth = viewModel::startBothTabs,
+                            onStartBoth = { pwd, country -> viewModel.startBothTabs(pwd, country, selectedMode) },
                             onStopAll = viewModel::stopAllTabs,
                             onWipeTab = viewModel::wipeTabSession,
                             onClearTabLogs = viewModel::clearTabLogs

@@ -44,11 +44,12 @@ class TempMailClient(
         private const val DEFAULT_POLL_INTERVAL_MS = 950L
         private const val MAX_RETRIES = 3
         private val CONTEXTUAL_CODE_REGEX = Regex(
-            "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6})\\b",
+            "(?:code(?:\\s+is)?|otp|nonce|verification|confirm(?:ation)?|reset|fb[-:\\s]|pin)[:\\s#-]*(\\d{4,6})\\b",
             RegexOption.IGNORE_CASE
         )
         private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{6}\\b", RegexOption.IGNORE_CASE)
         private val SIX_DIGIT_REGEX = Regex("\\b\\d{6}\\b")
+        private val FOUR_FIVE_DIGIT_REGEX = Regex("\\b\\d{4,5}\\b")
         private val STYLE_TAG_REGEX = Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE)
         private val SCRIPT_TAG_REGEX = Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
         private val HTML_TAG_REGEX = Regex("<[^>]*>")
@@ -398,9 +399,22 @@ class TempMailClient(
                 return contextual.groupValues[1]
             }
             val strippedColors = field.replace(HEX_COLOR_REGEX, " ")
-            val direct = SIX_DIGIT_REGEX.find(strippedColors)
-            if (direct != null) {
-                return direct.value
+            val direct6 = SIX_DIGIT_REGEX.find(strippedColors)
+            if (direct6 != null) {
+                return direct6.value
+            }
+        }
+        if (isTargetServiceMail(mail)) {
+            for (rawField in candidates) {
+                if (rawField.isBlank()) continue
+                val strippedColors = decodeBasicEntities(rawField).replace(HEX_COLOR_REGEX, " ")
+                val shortCode = FOUR_FIVE_DIGIT_REGEX.findAll(strippedColors)
+                    .map { it.value }
+                    .firstOrNull { code ->
+                        val asInt = code.toIntOrNull() ?: 0
+                        !(code.length == 4 && asInt in 1980..2040)
+                    }
+                if (shortCode != null) return shortCode
             }
         }
         return null

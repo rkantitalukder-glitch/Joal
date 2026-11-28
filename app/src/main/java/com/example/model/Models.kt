@@ -196,9 +196,28 @@ enum class Country2Fa(
     }
 }
 
+enum class AutomationMode(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    MUSE_TO_META("muse_to_meta", "Muse → Meta", "Muse OTP → Meta Reset → 2FA"),
+    META_TO_MUSE("meta_to_muse", "Meta → Muse", "Meta Signup → Muse OTP → 2FA");
+
+    companion object {
+        fun fromId(id: String?): AutomationMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MUSE_TO_META
+    }
+}
+
 enum class AutomationStep(val key: String, val label: String) {
     IDLE("idle", "Idle"),
     STARTING("starting", "Preparing clean session"),
+    MUSE_SEND_OTP("muse_send_otp", "Muse: Sending OTP"),
+    MUSE_VERIFY_OTP("muse_verify_otp", "Muse: Confirming OTP"),
+    META_FORGOT_OPEN("meta_forgot_open", "Meta: Opening Reset"),
+    META_FORGOT_SUBMIT("meta_forgot_submit", "Meta: Requesting Nonce"),
+    META_FORGOT_RESET("meta_forgot_reset", "Meta: Updating Password"),
     OPEN_META("open_meta", "Opening meta.ai"),
     CLICK_LOGIN("click_login", "Clicking Log in"),
     CLICK_MOBILE_OPTION("click_mobile_option", "Selecting mobile/email"),
@@ -242,6 +261,8 @@ data class SavedAccountRecord(
     val country: String = "BD",
     val dob: String = "06/15/1999",
     val twoFactorKey: String = "",
+    val cookie: String = "",
+    val twoFaStatus: String = "ON",
     val createdAtIso: String = ""
 )
 
@@ -256,13 +277,24 @@ data class RunnerTabUiState(
     val tabIndex: Int,
     val title: String,
     val isRunning: Boolean = false,
+    val mode: AutomationMode = AutomationMode.MUSE_TO_META,
     val currentStep: AutomationStep = AutomationStep.IDLE,
+    val stepIndex: Int = 0,
+    val totalSteps: Int = 0,
     val completedCount: Int = 0,
     val currentWebUrl: String = "about:blank",
+    val activeEmail: String = "",
     val isIsolatedProfile: Boolean = false,
     val lastError: String? = null,
     val logs: List<AutomationLogEntry> = emptyList()
-)
+) {
+    val progressFraction: Float
+        get() = if (isRunning && totalSteps > 0) {
+            (stepIndex.toFloat() / totalSteps.toFloat()).coerceIn(0.03f, 1f)
+        } else {
+            0f
+        }
+}
 
 @Keep
 @IgnoreExtraProperties

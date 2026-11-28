@@ -36,9 +36,9 @@ object XlsxExporter {
 
     fun buildAccountsXlsxBytes(accounts: List<SavedAccountRecord>): ByteArray {
         val rows = buildList {
-            add(listOf("Number", "Password", "Name", "2FA Key"))
+            add(listOf("Number", "Password", "Name", "2FA Key", "2FA", "Cookie"))
             for (acc in accounts) {
-                add(listOf(acc.phone, acc.password, acc.username, acc.twoFactorKey))
+                add(listOf(acc.phone, acc.password, acc.username, acc.twoFactorKey, acc.twoFaStatus, acc.cookie))
             }
         }
 
@@ -55,7 +55,7 @@ object XlsxExporter {
             }
         }
 
-        val colLetters = listOf("A", "B", "C", "D")
+        val colLetters = listOf("A", "B", "C", "D", "E", "F")
         val sheetRowsXml = buildString {
             rows.forEachIndexed { rIdx, row ->
                 val styleIdx = if (rIdx == 0) 2 else 1
@@ -81,7 +81,7 @@ object XlsxExporter {
         val sheet1Xml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
             append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
-            append("""<dimension ref="A1:D${rows.size}"/>""")
+            append("""<dimension ref="A1:F${rows.size}"/>""")
             append("""<sheetViews><sheetView workbookViewId="0"/></sheetViews>""")
             append("""<sheetFormatPr defaultRowHeight="15"/>""")
             append("""<cols>""")
@@ -89,6 +89,8 @@ object XlsxExporter {
             append("""<col min="2" max="2" width="22" customWidth="1"/>""")
             append("""<col min="3" max="3" width="26" customWidth="1"/>""")
             append("""<col min="4" max="4" width="38" customWidth="1"/>""")
+            append("""<col min="5" max="5" width="12" customWidth="1"/>""")
+            append("""<col min="6" max="6" width="52" customWidth="1"/>""")
             append("""</cols>""")
             append("""<sheetData>$sheetRowsXml</sheetData>""")
             append("""</worksheet>""")

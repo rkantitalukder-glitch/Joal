@@ -55,6 +55,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.export.XlsxExporter
 import com.example.model.SavedAccountRecord
+import com.example.ui.theme.CyanBright
+import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.MidnightBg
 import com.example.ui.theme.MidnightDeep
 import com.example.ui.theme.MidnightOutline
@@ -141,7 +145,7 @@ fun VaultScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = { exportLauncher.launch("meta_ai_accounts.xlsx") },
@@ -157,11 +161,41 @@ fun VaultScreen(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.export_xlsx),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val bulkText = accounts.joinToString("\n") { acc ->
+                            buildList {
+                                add(acc.phone)
+                                add(acc.password)
+                                add(acc.username)
+                                if (acc.twoFactorKey.isNotBlank()) add(acc.twoFactorKey)
+                                add("2FA:${acc.twoFaStatus}")
+                                if (acc.cookie.isNotBlank()) add(acc.cookie)
+                            }.joinToString("\t")
+                        }
+                        clipboard.setText(AnnotatedString(bulkText))
+                        statusNotice = "Copied all ${accounts.size} account(s) to clipboard."
+                    },
+                    enabled = accounts.isNotEmpty(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_all_accounts_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy all saved accounts",
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Copy All")
                 }
 
                 OutlinedButton(
@@ -177,11 +211,9 @@ fun VaultScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteForever,
-                        contentDescription = null,
+                        contentDescription = "Clear all saved accounts",
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.clear_saved))
                 }
             }
 
@@ -273,7 +305,7 @@ fun VaultScreen(
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Surface(
@@ -286,6 +318,30 @@ fun VaultScreen(
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
+                                        }
+                                        Surface(
+                                            color = EmeraldContainer.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "2FA ${acc.twoFaStatus}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = EmeraldBright,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        if (acc.cookie.isNotBlank()) {
+                                            Surface(
+                                                color = CyanContainer.copy(alpha = 0.85f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Cookie",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = CyanBright,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = acc.phone,
@@ -315,11 +371,13 @@ fun VaultScreen(
 
                                 IconButton(
                                     onClick = {
-                                        val copyText = if (acc.twoFactorKey.isNotBlank()) {
-                                            "${acc.phone}\t${acc.password}\t${acc.username}\t${acc.twoFactorKey}"
-                                        } else {
-                                            "${acc.phone}\t${acc.password}\t${acc.username}"
-                                        }
+                                        val copyText = buildList {
+                                            add(acc.phone)
+                                            add(acc.password)
+                                            add(acc.username)
+                                            if (acc.twoFactorKey.isNotBlank()) add(acc.twoFactorKey)
+                                            if (acc.cookie.isNotBlank()) add(acc.cookie)
+                                        }.joinToString("\t")
                                         clipboard.setText(AnnotatedString(copyText))
                                         statusNotice = "Copied ${acc.phone} credentials."
                                     },

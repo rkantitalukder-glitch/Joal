@@ -71,6 +71,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -102,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.model.AutomationMode
 import com.example.model.Country2Fa
 import com.example.model.RunnerTabUiState
 import com.example.model.TelegramChannelConfig
@@ -297,8 +299,17 @@ private class TabWebContainer(
         isSelected: Boolean,
         isSplitView: Boolean
     ) {
-        val stepText = if (tab.isRunning) tab.currentStep.label else "Idle"
-        titleView.text = "T${tabIndex + 1} • $stepText"
+        val stepText = if (tab.isRunning) {
+            if (tab.totalSteps > 0) "${tab.currentStep.label} (${tab.stepIndex}/${tab.totalSteps})" else tab.currentStep.label
+        } else {
+            "Idle"
+        }
+        val mailHint = tab.activeEmail.substringBefore("@").takeIf { tab.isRunning && it.isNotBlank() }
+        titleView.text = if (mailHint != null) {
+            "T${tabIndex + 1} • $stepText • $mailHint"
+        } else {
+            "T${tabIndex + 1} • $stepText"
+        }
         countPill.text = "${tab.completedCount}"
 
         (statusDot.background as? GradientDrawable)?.setColor(
@@ -429,6 +440,7 @@ fun RunnerScreen(
     tabWebViewEpochs: List<Int>,
     savedPassword: String,
     selectedCountry: Country2Fa,
+    selectedMode: AutomationMode = AutomationMode.MUSE_TO_META,
     telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
     hasJoinedTelegram: Boolean = false,
     onTelegramOpened: (String) -> Unit = {},
@@ -437,6 +449,7 @@ fun RunnerScreen(
     onDetachWebView: (Int, WebView) -> Unit,
     onPasswordChange: (String) -> Unit,
     onCountryChange: (Country2Fa) -> Unit,
+    onModeChange: (AutomationMode) -> Unit = {},
     onStartTab: (Int, String, Country2Fa) -> Unit,
     onStopTab: (Int) -> Unit,
     onStartBoth: (String, Country2Fa) -> Unit,
@@ -585,57 +598,79 @@ fun RunnerScreen(
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                             .testTag("runner_tab_${tab.tabIndex + 1}")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .alpha(if (tab.isRunning) pulseAlpha else 1f)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                tab.isRunning -> accentBright
-                                                tab.lastError != null -> AmberSecondary
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                            }
-                                        )
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = tab.title,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        ),
-                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .alpha(if (tab.isRunning) pulseAlpha else 1f)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    tab.isRunning -> accentBright
+                                                    tab.lastError != null -> AmberSecondary
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                                }
+                                            )
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tab.title,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            ),
+                                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = when {
+                                                tab.isRunning && tab.totalSteps > 0 ->
+                                                    "${tab.stepIndex}/${tab.totalSteps} • ${tab.currentStep.label}"
+                                                tab.isRunning -> tab.currentStep.label
+                                                else -> "Idle"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                            color = if (tab.isRunning) accentBright else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = accent.copy(alpha = if (isSelected) 0.22f else 0.12f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
                                     Text(
-                                        text = if (tab.isRunning) tab.currentStep.label else "Idle",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                        color = if (tab.isRunning) accentBright else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "${tab.completedCount}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = accentBright,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            Surface(
-                                color = accent.copy(alpha = if (isSelected) 0.22f else 0.12f),
-                                shape = RoundedCornerShape(7.dp)
-                            ) {
-                                Text(
-                                    text = "${tab.completedCount}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+
+                            if (tab.isRunning && tab.totalSteps > 0) {
+                                LinearProgressIndicator(
+                                    progress = { tab.progressFraction },
                                     color = accentBright,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    trackColor = MidnightOutline.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
                                 )
                             }
                         }
@@ -759,8 +794,21 @@ fun RunnerScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
+                            val headerTitle = if (activeTab.isRunning && activeTab.totalSteps > 0) {
+                                "${activeTab.currentStep.label} (${activeTab.stepIndex}/${activeTab.totalSteps})"
+                            } else {
+                                activeTab.currentStep.label
+                            }
+                            val headerSubtitle = when {
+                                activeTab.isRunning && activeTab.activeEmail.isNotBlank() ->
+                                    "${selectedMode.label} • ${activeTab.activeEmail}"
+                                activeTab.currentWebUrl.isNotBlank() && activeTab.currentWebUrl != "about:blank" ->
+                                    activeTab.currentWebUrl
+                                else ->
+                                    "${selectedMode.label} • ${selectedCountry.code} ${selectedCountry.dialCode}"
+                            }
                             Text(
-                                text = activeTab.currentStep.label,
+                                text = headerTitle,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
@@ -770,7 +818,7 @@ fun RunnerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = activeTab.currentWebUrl.ifBlank { "${selectedCountry.code} ${selectedCountry.dialCode} • Dual View Ready" },
+                                text = headerSubtitle,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -863,6 +911,81 @@ fun RunnerScreen(
 
                 AnimatedVisibility(visible = hudExpanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AutomationMode.entries.forEach { mode ->
+                                val isModeSelected = selectedMode == mode
+                                val modeShape = RoundedCornerShape(12.dp)
+                                Surface(
+                                    color = if (isModeSelected) {
+                                        tabContainerAccent.copy(alpha = 0.85f)
+                                    } else {
+                                        MidnightDeep.copy(alpha = 0.45f)
+                                    },
+                                    shape = modeShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(modeShape)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isModeSelected) {
+                                                tabAccent.copy(alpha = 0.78f)
+                                            } else {
+                                                MidnightOutline.copy(alpha = 0.75f)
+                                            },
+                                            shape = modeShape
+                                        )
+                                        .clickable(enabled = !anyTabRunning) { onModeChange(mode) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("mode_chip_${mode.id}")
+                                ) {
+                                    Column(verticalArrangement = Arrangement.Center) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isModeSelected) {
+                                                            tabAccentBright
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                        }
+                                                    )
+                                            )
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = if (isModeSelected) {
+                                                    tabAccentBright
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Text(
+                                            text = mode.subtitle,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                            color = if (isModeSelected) {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = passwordText,
                             onValueChange = {
