@@ -204,7 +204,6 @@ class WebViewAutomationEngine(
     fun attachWebView(wv: WebView, onUrlChanged: (String) -> Unit = {}) {
         webView = wv
         wv.setBackgroundColor(Color.parseColor("#070D1A"))
-        wv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         wv.isNestedScrollingEnabled = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             wv.isForceDarkAllowed = false
@@ -437,6 +436,7 @@ class WebViewAutomationEngine(
             if (readyInfo != null) {
                 val isStandby = readyInfo.optBoolean("isStandby", false)
                 val ready = readyInfo.optBoolean("ready", false)
+                val interactive = readyInfo.optBoolean("interactive", false)
                 val hasContent = readyInfo.optBoolean("hasContent", false)
                 val currentUrl = readyInfo.optString("url", "")
                 val hostMatched = targetHost.isBlank() || currentUrl.contains(targetHost)
@@ -444,7 +444,7 @@ class WebViewAutomationEngine(
                 val pathMatched = targetPathSeg.isBlank() ||
                     currentUrl.contains(targetPathSeg) ||
                     (elapsed > 1800L && !isPageLoading)
-                if (!isStandby && hostMatched && pathMatched && ready && hasContent) {
+                if (!isStandby && hostMatched && pathMatched && hasContent && (ready || (interactive && elapsed > 3500L))) {
                     break
                 }
             }
@@ -524,14 +524,27 @@ class WebViewAutomationEngine(
                     if (!node || !node.isConnected) return false;
                     var r = node.getBoundingClientRect();
                     if (!r || r.width < 2 || r.height < 2) return false;
+                    var vv = window.visualViewport;
+                    var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
+                    if (r.right <= 2 || r.left >= vw - 2) return false;
                     if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
-                    var st = window.getComputedStyle(node);
-                    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
+                    var cur = node;
+                    while (cur && cur.nodeType === 1) {
+                      try {
+                        var st = window.getComputedStyle(cur);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
+                        if (cur !== node && (st.overflow === 'hidden' || st.overflowX === 'hidden' || st.overflowY === 'hidden')) {
+                          var cr = cur.getBoundingClientRect();
+                          if (cr.width <= 2 || cr.height <= 2) return false;
+                        }
+                      } catch(e) {}
+                      cur = cur.parentElement;
+                    }
                     return true;
                   };
                   var getLabel = function(node) {
                     return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
-                      .replace(/\s+/g, ' ').trim().toLowerCase();
+                      .replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
                   };
                   var interactiveNodes = null;
                   var textNodes = null;
@@ -613,9 +626,22 @@ class WebViewAutomationEngine(
                     if (!node || !node.isConnected) return false;
                     var r = node.getBoundingClientRect();
                     if (!r || r.width < 2 || r.height < 2) return false;
+                    var vv = window.visualViewport;
+                    var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
+                    if (r.right <= 2 || r.left >= vw - 2) return false;
                     if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
-                    var st = window.getComputedStyle(node);
-                    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                    var cur = node;
+                    while (cur && cur.nodeType === 1) {
+                      try {
+                        var st = window.getComputedStyle(cur);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
+                        if (cur !== node && (st.overflow === 'hidden' || st.overflowX === 'hidden' || st.overflowY === 'hidden')) {
+                          var cr = cur.getBoundingClientRect();
+                          if (cr.width <= 2 || cr.height <= 2) return false;
+                        }
+                      } catch(e) {}
+                      cur = cur.parentElement;
+                    }
                     return true;
                   };
                   var isEnabled = function(node) {
@@ -623,9 +649,12 @@ class WebViewAutomationEngine(
                   };
                   var isOnTop = function(n) {
                     var r = n.getBoundingClientRect();
+                    var vv = window.visualViewport;
+                    var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                    var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
                     var cx = r.left + r.width / 2;
                     var cy = r.top + r.height / 2;
-                    if (cx <= 0 || cy <= 0 || cx >= window.innerWidth || cy >= window.innerHeight) return true;
+                    if (cx <= 0 || cy <= 0 || cx >= iw || cy >= ih) return false;
                     var doc = n.ownerDocument || document;
                     var topEl = doc.elementFromPoint(cx, cy);
                     if (!topEl) return true;
@@ -633,7 +662,7 @@ class WebViewAutomationEngine(
                   };
                   var getLabel = function(node) {
                     return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
-                      .replace(/\s+/g, ' ').trim().toLowerCase();
+                      .replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
                   };
                   var pickSmallest = function(list) {
                     if (!list || list.length === 0) return null;
@@ -1261,16 +1290,27 @@ class WebViewAutomationEngine(
     private suspend fun tapWebViewAtCssPoint(cx: Double, cy: Double, innerW: Double, innerH: Double) {
         val wv = webView ?: return
         if (innerW <= 0.0 || innerH <= 0.0) return
-        withContext(Dispatchers.Main) {
-            if (wv.width <= 0 || wv.height <= 0) return@withContext
+        val coords = withContext(Dispatchers.Main) {
+            if (wv.width <= 0 || wv.height <= 0) return@withContext null
             val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(1f, (wv.width - 1).toFloat())
             val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(1f, (wv.height - 1).toFloat())
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-            val up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+            x to y
+        } ?: return
+        val downTime = SystemClock.uptimeMillis()
+        withContext(Dispatchers.Main) {
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, coords.first, coords.second, 0).apply {
+                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            }
             wv.dispatchTouchEvent(down)
-            wv.dispatchTouchEvent(up)
             down.recycle()
+        }
+        delay(45)
+        withContext(Dispatchers.Main) {
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, coords.first, coords.second, 0).apply {
+                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            }
+            wv.dispatchTouchEvent(up)
             up.recycle()
         }
     }
@@ -2547,9 +2587,10 @@ class WebViewAutomationEngine(
                 navigateAndWait("https://www.meta.ai/", 600L)
                 val ready = waitForElement(
                     listOf(
-                        "Log in", "Login", "Sign in",
-                        "a[href*=\"auth.meta.com\"]",
-                        "button[aria-label*=\"Log in\" i]",
+                        "Log in", "Login", "Sign in", "লগ ইন", "সাইন ইন",
+                        "a[href*=\"auth.meta.com\"]", "a[href*=\"/login\"]",
+                        "[aria-label*=\"Log in\" i]", "[aria-label*=\"Sign in\" i]",
+                        "[data-testid*=\"login\" i]",
                         "Sign up",
                         "button[aria-label*=\"Menu\" i]", "[role=\"button\"][aria-label*=\"Menu\" i]",
                         "button[aria-label*=\"sidebar\" i]", "[role=\"button\"][aria-label*=\"sidebar\" i]",
@@ -2557,7 +2598,7 @@ class WebViewAutomationEngine(
                         "Use mobile number or email address", "Use mobile number or email",
                         "Log in or sign up"
                     ),
-                    POLL_ELEMENT_MS
+                    LONG_POLL_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
                 waitTick(180L)
                 onLog("Loaded meta.ai ($ready ready).", false)
@@ -2577,8 +2618,10 @@ class WebViewAutomationEngine(
                 val nextTargets = listOf(
                     "Use mobile number or email address",
                     "Use mobile number or email",
+                    "Use phone number or email",
                     "Use phone or email",
                     "Continue with mobile number or email",
+                    "Continue with phone or email",
                     "Continue with email or phone",
                     "Continue with email",
                     "Log in or sign up",
@@ -2589,7 +2632,9 @@ class WebViewAutomationEngine(
                     "Create a Meta account",
                     "Create Meta account",
                     "Log in to Meta",
-                    "Sign up for Meta"
+                    "Sign up for Meta",
+                    "মোবাইল নম্বর বা ইমেল",
+                    "লগ ইন বা সাইন আপ"
                 ) + strictAuthEmailInputs
                 if (waitForElement(nextTargets, 250L) != null) return
 
@@ -2605,11 +2650,16 @@ class WebViewAutomationEngine(
                 val loginTargets = listOf(
                     "a[href*=\"auth.meta.com\"]",
                     "a[href*=\"/login\"]",
-                    "button[aria-label*=\"Log in\" i]",
-                    "button[aria-label*=\"Sign in\" i]",
+                    "[data-testid*=\"login\" i]",
+                    "[aria-label*=\"Log in\" i]",
+                    "[aria-label*=\"Sign in\" i]",
+                    "Log in or sign up",
                     "Log in",
                     "Login",
-                    "Sign in"
+                    "Sign in",
+                    "Sign up",
+                    "লগ ইন",
+                    "সাইন ইন"
                 )
                 val menuTargets = listOf(
                     "button[aria-label*=\"menu\" i]",
@@ -2622,7 +2672,7 @@ class WebViewAutomationEngine(
                 )
 
                 var opened = false
-                for (tapAttempt in 1..5) {
+                for (tapAttempt in 1..6) {
                     checkNotStopped()
                     if (waitForElement(nextTargets, 220L) != null) {
                         opened = true
@@ -2630,7 +2680,14 @@ class WebViewAutomationEngine(
                     }
 
                     val curUrlBefore = getWebViewUrl()
-                    if (curUrlBefore.contains("auth.meta.com", ignoreCase = true)) {
+                    if (curUrlBefore.contains("auth.meta.com", ignoreCase = true) ||
+                        curUrlBefore.contains("accountscenter.meta.com", ignoreCase = true)
+                    ) {
+                        val overlayOnAuth = waitForElement(overlayDismissTargets, 140L)
+                        if (overlayOnAuth != null) {
+                            runCatching { clickElement(listOf(overlayOnAuth), 900L) }
+                            waitTick(250L)
+                        }
                         if (waitForElement(nextTargets, 5500L) != null) {
                             opened = true
                             break
@@ -2667,7 +2724,7 @@ class WebViewAutomationEngine(
 
                     if (clickRes != null) {
                         val href = clickRes.optString("href")
-                        onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/5].", false)
+                        onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/6].", false)
                         waitTick(550L)
                         if (waitForElement(nextTargets, 1900L) != null) {
                             opened = true
@@ -2711,7 +2768,7 @@ class WebViewAutomationEngine(
                     }
                 }
                 if (!opened) {
-                    waitForElement(nextTargets, POLL_ELEMENT_MS)
+                    waitForElement(nextTargets, LONG_POLL_MS)
                         ?: throw IllegalStateException("Auth login screen did not open")
                 }
             }
@@ -2732,14 +2789,17 @@ class WebViewAutomationEngine(
                     "Sign up with email",
                     "Continue with email",
                     "Use email address",
-                    "Use email"
+                    "Use email",
+                    "ইমেল ব্যবহার করুন"
                 )
                 val optionTargets = listOf(
                     "Use mobile number or email address",
                     "Use mobile number or email",
+                    "Use phone number or email",
                     "Use phone or email",
                     "Continue with mobile number or email address",
                     "Continue with mobile number or email",
+                    "Continue with phone number or email",
                     "Continue with phone or email",
                     "Continue with email or phone",
                     "Sign up with email or mobile number",
@@ -2752,10 +2812,18 @@ class WebViewAutomationEngine(
                     "Use email",
                     "Log in with mobile number or email",
                     "Create new account",
-                    "Create an account"
+                    "Create an account",
+                    "মোবাইল নম্বর বা ইমেল",
+                    "ইমেল ব্যবহার করুন"
+                )
+                val cookieDismissTargets = listOf(
+                    "Decline optional cookies",
+                    "Only allow essential cookies",
+                    "Allow all cookies"
                 )
 
-                val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                val deadline = System.currentTimeMillis() + LONG_POLL_MS
+                var structuralTries = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     val curUrl = getWebViewUrl()
@@ -2766,6 +2834,13 @@ class WebViewAutomationEngine(
                     if (waitForElement(strictEmailInputs, 120L) != null) return
                     val switchBtn = waitForElement(switchToEmailTargets, 90L)
                     if (onAuthHost && switchBtn == null && waitForElement(EMAIL_INPUT_SELECTORS, 90L) != null) return
+
+                    val cookieBtn = waitForElement(cookieDismissTargets, 90L)
+                    if (cookieBtn != null) {
+                        runCatching { clickElement(listOf(cookieBtn), 900L) }
+                        waitTick(250L)
+                        continue
+                    }
 
                     val matched = waitForElement(optionTargets, 140L)
                     if (matched != null) {
@@ -2789,6 +2864,76 @@ class WebViewAutomationEngine(
                                     waitForElement(switchToEmailTargets, 90L) == null
                                 ) return
                             }
+                        }
+                    } else if (onAuthHost && structuralTries < 4) {
+                        structuralTries++
+                        // Universal language-independent fallback for auth.meta.com option button (non-Facebook/Instagram)
+                        val fbHit = evalJsJson(
+                            """
+                            (function() {
+                              var vv0 = window.visualViewport;
+                              var vw0 = (vv0 && vv0.width > 0) ? vv0.width : (window.innerWidth || 1080);
+                              var isVis = function(el) {
+                                if (!el || !el.isConnected) return false;
+                                if (el.closest && el.closest('[aria-hidden="true"], [inert]')) return false;
+                                var cur = el;
+                                while (cur && cur.nodeType === 1) {
+                                  try {
+                                    var st = window.getComputedStyle(cur);
+                                    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                                  } catch(e) {}
+                                  cur = cur.parentElement;
+                                }
+                                var br = el.getBoundingClientRect();
+                                return br && br.width >= 120 && br.height >= 28 && br.height <= 120 && br.right > 2 && br.left < vw0 - 2;
+                              };
+                              var btns = Array.from(document.querySelectorAll('button, a, [role="button"], [tabindex="0"]')).filter(isVis);
+                              var cands = btns.filter(function(b) {
+                                if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                                var t = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+                                if (!t || t.length > 80) return false;
+                                if (t.includes('facebook') || t.includes('instagram') || t.includes('google') || t.includes('apple') ||
+                                    t.includes('privacy') || t.includes('terms') || t.includes('learn more') || t.includes('help') ||
+                                    t.includes('cookie') || t === 'back' || t === 'close') return false;
+                                return t.includes('email') || t.includes('mobile') || t.includes('phone') || t.includes('ইমেল') || t.includes('মোবাইল') || btns.some(function(o) {
+                                  var ot = (o.innerText || o.textContent || '').toLowerCase();
+                                  return ot.includes('facebook') || ot.includes('instagram');
+                                });
+                              }).sort(function(a, b) {
+                                var ta = (a.innerText || a.textContent || '').toLowerCase();
+                                var tb = (b.innerText || b.textContent || '').toLowerCase();
+                                var aScore = (ta.includes('email') || ta.includes('mobile') || ta.includes('phone')) ? 0 : 1;
+                                var bScore = (tb.includes('email') || tb.includes('mobile') || tb.includes('phone')) ? 0 : 1;
+                                return aScore - bScore;
+                              });
+                              var hit = cands[0];
+                              if (!hit) return JSON.stringify({ ok: false });
+                              if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', behavior: 'auto' });
+                              var r = hit.getBoundingClientRect();
+                              var vv = window.visualViewport;
+                              var ox = vv ? (vv.offsetLeft || 0) : 0;
+                              var oy = vv ? (vv.offsetTop || 0) : 0;
+                              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                              try { hit.click(); } catch(e) {}
+                              return JSON.stringify({ ok: true, cx: r.left + r.width / 2 - ox, cy: r.top + r.height / 2 - oy, iw: iw, ih: ih });
+                            })();
+                            """.trimIndent()
+                        )
+                        if (fbHit?.optBoolean("ok") == true) {
+                            waitTick(300L)
+                            if (waitForElement(strictEmailInputs, 900L) != null) return
+                            val cx = fbHit.optDouble("cx", -1.0)
+                            val cy = fbHit.optDouble("cy", -1.0)
+                            val iw = fbHit.optDouble("iw", 0.0)
+                            val ih = fbHit.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(400L)
+                                if (waitForElement(strictEmailInputs, 1200L) != null) return
+                            }
+                        } else {
+                            waitTick(180L)
                         }
                     } else {
                         waitTick(140L)
@@ -4090,6 +4235,13 @@ class WebViewAutomationEngine(
 
             AutomationStep.CONFIRM_DELETE_EMAIL -> {
                 if (ctx.email.isBlank()) return
+                val pageUnavailableTargets = listOf(
+                    "This page isn't available",
+                    "isn't available at the moment",
+                    "try reloading this page",
+                    "Reload page",
+                    "Page isn't available"
+                )
                 val deadline = System.currentTimeMillis() + 35_000L
                 var jsClickCount = 0
                 while (System.currentTimeMillis() < deadline) {
@@ -4097,6 +4249,11 @@ class WebViewAutomationEngine(
                     if (waitForElement(listOf("Email address deleted", "Email deleted", "Your email address has been deleted"), 180L) != null) {
                         ctx.emailDeleted = true
                         onLog("Deleted email from Meta account.", false)
+                        return
+                    }
+                    if (waitForElement(pageUnavailableTargets, 160L) != null) {
+                        ctx.emailDeleted = true
+                        onLog("Email deleted (Meta showed Reload page); saving account & clearing session...", false)
                         return
                     }
                     val curUrl = getWebViewUrl()
@@ -4254,10 +4411,27 @@ class WebViewAutomationEngine(
 
             AutomationStep.RELOGIN_AFTER_DELETE -> {
                 if (ctx.email.isBlank() && !ctx.emailDeleted) return
+                val pageUnavailableTargets = listOf(
+                    "This page isn't available",
+                    "isn't available at the moment",
+                    "try reloading this page",
+                    "Reload page",
+                    "Page isn't available",
+                    "Email address deleted",
+                    "Email deleted"
+                )
+                if (ctx.emailDeleted && waitForElement(pageUnavailableTargets, 220L) != null) {
+                    ctx.email = ""
+                    return
+                }
                 val startMs = System.currentTimeMillis()
                 val deadline = startMs + 30_000L
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
+                    if (ctx.emailDeleted && waitForElement(pageUnavailableTargets, 140L) != null) {
+                        ctx.email = ""
+                        return
+                    }
                     val url = getWebViewUrl()
                     if (url.contains("accountscenter.meta.com/home", ignoreCase = true)) {
                         ctx.email = ""
