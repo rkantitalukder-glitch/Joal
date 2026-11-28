@@ -9,12 +9,17 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.Profile
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.SavedAccountRecord
@@ -34,10 +39,18 @@ import kotlin.coroutines.resume
 import kotlin.random.Random
 
 class WebViewAutomationEngine(
-    private val tempMailClient: TempMailClient
+    private val tempMailClient: TempMailClient,
+    private val profileName: String? = null,
+    private val allowSharedCookieWipe: () -> Boolean = { true }
 ) {
     @Volatile
     private var webView: WebView? = null
+
+    @Volatile
+    private var tabProfile: Profile? = null
+
+    @Volatile
+    private var multiProfileActive = false
 
     @Volatile
     private var isPageLoading = false
@@ -47,6 +60,11 @@ class WebViewAutomationEngine(
 
     @Volatile
     private var isStopped = true
+
+    @Volatile
+    private var rendererGone = false
+
+    private var onRendererGoneCallback: (() -> Unit)? = null
 
     private data class CycleContext(
         var email: String = "",
@@ -202,9 +220,41 @@ class WebViewAutomationEngine(
         """
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    fun attachWebView(wv: WebView, onUrlChanged: (String) -> Unit = {}) {
+    private fun activeCookieManager(): CookieManager =
+        runCatching { tabProfile?.cookieManager }.getOrNull() ?: CookieManager.getInstance()
+
+    private fun activeWebStorage(): WebStorage =
+        runCatching { tabProfile?.webStorage }.getOrNull() ?: WebStorage.getInstance()
+
+    fun isProfileIsolated(): Boolean = multiProfileActive
+
+    @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
+    fun attachWebView(
+        wv: WebView,
+        onUrlChanged: (String) -> Unit = {},
+        onRendererGone: () -> Unit = {}
+    ) {
         webView = wv
+        rendererGone = false
+        onRendererGoneCallback = onRendererGone
+
+        val targetProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetProfile != null &&
+            runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
+        ) {
+            runCatching {
+                WebViewCompat.setProfile(wv, targetProfile)
+                tabProfile = ProfileStore.getInstance().getOrCreateProfile(targetProfile)
+                multiProfileActive = true
+            }.onFailure {
+                tabProfile = null
+                multiProfileActive = false
+            }
+        } else {
+            tabProfile = null
+            multiProfileActive = false
+        }
+
         wv.setBackgroundColor(Color.parseColor("#070D1A"))
         wv.isNestedScrollingEnabled = true
         wv.isFocusable = true
@@ -237,7 +287,7 @@ class WebViewAutomationEngine(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
-        CookieManager.getInstance().apply {
+        activeCookieManager().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
         }
@@ -287,9 +337,13 @@ class WebViewAutomationEngine(
                 val mainWv = view ?: return false
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 val tempWv = WebView(mainWv.context).apply {
+                    val activeProfName = tabProfile?.name ?: profileName?.trim()?.takeIf { it.isNotEmpty() }
+                    if (multiProfileActive && activeProfName != null) {
+                        runCatching { WebViewCompat.setProfile(this, activeProfName) }
+                    }
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    activeCookieManager().setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
                         private var redirected = false
                         private fun forward(u: String?) {
@@ -353,6 +407,16 @@ class WebViewAutomationEngine(
                     onUrlChanged(displayUrl)
                 }
             }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                isPageLoading = false
+                rendererGone = true
+                if (webView === view) {
+                    webView = null
+                }
+                onRendererGoneCallback?.invoke()
+                return true
+            }
         }
         if (wv.url.isNullOrBlank() || wv.url == "about:blank") {
             wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
@@ -387,6 +451,7 @@ class WebViewAutomationEngine(
     }
 
     private suspend fun evalJs(script: String): String {
+        if (rendererGone) throw IllegalStateException("WebView renderer restarted")
         val wv = webView ?: throw IllegalStateException("WebView is not mounted")
         return withContext(Dispatchers.Main) {
             withTimeoutOrNull(8_000L) {
@@ -452,53 +517,58 @@ class WebViewAutomationEngine(
                 )
             }
         }
+        var clearedSharedOrIsolatedCookies = false
         withContext(Dispatchers.Main) {
-            val cm = CookieManager.getInstance()
-            runCatching { cm.removeSessionCookies(null) }
-            withTimeoutOrNull(2_000L) {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    runCatching {
-                        cm.removeAllCookies {
-                            runCatching { cm.flush() }
+            val canWipeCookies = multiProfileActive || allowSharedCookieWipe()
+            val cm = activeCookieManager()
+            if (canWipeCookies) {
+                clearedSharedOrIsolatedCookies = true
+                runCatching { cm.removeSessionCookies(null) }
+                withTimeoutOrNull(2_000L) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        runCatching {
+                            cm.removeAllCookies {
+                                runCatching { cm.flush() }
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        }.onFailure {
                             if (cont.isActive) cont.resume(Unit)
                         }
-                    }.onFailure {
-                        if (cont.isActive) cont.resume(Unit)
                     }
                 }
-            }
-            // Fallback for Android OEM WebViews where removeAllCookies callback stalls or leaves domain cookies
-            if (runCatching { cm.hasCookies() }.getOrDefault(false)) {
-                runCatching { cm.removeAllCookies(null) }
-                val metaDomains = listOf(
-                    "https://www.meta.ai",
-                    "https://meta.ai",
-                    "https://auth.meta.com",
-                    "https://accountscenter.meta.com",
-                    "https://muse.ai",
-                    "https://www.facebook.com",
-                    "https://m.facebook.com"
-                )
-                for (domainUrl in metaDomains) {
-                    val cookieHeader = runCatching { cm.getCookie(domainUrl) }.getOrNull().orEmpty()
-                    if (cookieHeader.isNotBlank()) {
-                        cookieHeader.split(";").forEach { pair ->
-                            val name = pair.substringBefore("=").trim()
-                            if (name.isNotEmpty()) {
-                                runCatching {
-                                    cm.setCookie(domainUrl, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                // Fallback for Android OEM WebViews where removeAllCookies callback stalls or leaves domain cookies
+                if (runCatching { cm.hasCookies() }.getOrDefault(false)) {
+                    runCatching { cm.removeAllCookies(null) }
+                    val metaDomains = listOf(
+                        "https://www.meta.ai",
+                        "https://meta.ai",
+                        "https://auth.meta.com",
+                        "https://accountscenter.meta.com",
+                        "https://muse.ai",
+                        "https://www.facebook.com",
+                        "https://m.facebook.com"
+                    )
+                    for (domainUrl in metaDomains) {
+                        val cookieHeader = runCatching { cm.getCookie(domainUrl) }.getOrNull().orEmpty()
+                        if (cookieHeader.isNotBlank()) {
+                            cookieHeader.split(";").forEach { pair ->
+                                val name = pair.substringBefore("=").trim()
+                                if (name.isNotEmpty()) {
+                                    runCatching {
+                                        cm.setCookie(domainUrl, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                runCatching { activeWebStorage().deleteAllData() }
             }
             runCatching {
                 cm.setAcceptCookie(true)
                 webView?.let { cm.setAcceptThirdPartyCookies(it, true) }
                 cm.flush()
             }
-            runCatching { WebStorage.getInstance().deleteAllData() }
             webView?.let { wv ->
                 runCatching { wv.clearCache(true) }
                 runCatching { wv.clearFormData() }
@@ -507,7 +577,11 @@ class WebViewAutomationEngine(
             }
         }
         delay(180)
-        log("Cleared WebView cookies, WebStorage, cache, and DOM storage.")
+        if (clearedSharedOrIsolatedCookies) {
+            log("Cleared this tab's cookies, WebStorage, cache, and DOM storage.")
+        } else {
+            log("Cleared this tab's DOM storage, cache, and history (shared cookie jar preserved while other tab runs).")
+        }
     }
 
     private suspend fun navigateAndWait(url: String, settleMs: Long = 240L): String {

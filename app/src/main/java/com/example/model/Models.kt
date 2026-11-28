@@ -252,6 +252,18 @@ data class AutomationLogEntry(
     val isError: Boolean = false
 )
 
+data class RunnerTabUiState(
+    val tabIndex: Int,
+    val title: String,
+    val isRunning: Boolean = false,
+    val currentStep: AutomationStep = AutomationStep.IDLE,
+    val completedCount: Int = 0,
+    val currentWebUrl: String = "about:blank",
+    val isIsolatedProfile: Boolean = false,
+    val lastError: String? = null,
+    val logs: List<AutomationLogEntry> = emptyList()
+)
+
 @Keep
 @IgnoreExtraProperties
 data class TelegramChannelConfig(

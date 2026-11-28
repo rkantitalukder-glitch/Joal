@@ -19,6 +19,7 @@ import com.example.model.AutomationStep
 import com.example.model.Country2Fa
 import com.example.model.LicensePlan
 import com.example.model.LicenseRecord
+import com.example.model.RunnerTabUiState
 import com.example.model.SavedAccountRecord
 import com.example.model.TelegramChannelConfig
 import com.example.model.UiState
@@ -26,6 +27,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -47,8 +50,7 @@ class MainViewModel(
     val deviceId: String,
     private val licenseRepository: LicenseRepository,
     private val telegramConfigRepository: TelegramConfigRepository,
-    private val localAccountStore: LocalAccountStore,
-    private val automationEngine: WebViewAutomationEngine
+    private val localAccountStore: LocalAccountStore
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(licenseRepository.isCurrentUserBootstrappedAdmin())
@@ -69,23 +71,44 @@ class MainViewModel(
     private val _isSavingTelegramConfig = MutableStateFlow(false)
     val isSavingTelegramConfig: StateFlow<Boolean> = _isSavingTelegramConfig.asStateFlow()
 
-    private val _isRunning = MutableStateFlow(false)
-    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    private val _activeTabIndex = MutableStateFlow(0)
+    val activeTabIndex: StateFlow<Int> = _activeTabIndex.asStateFlow()
 
-    private val _currentStep = MutableStateFlow(AutomationStep.IDLE)
-    val currentStep: StateFlow<AutomationStep> = _currentStep.asStateFlow()
+    private val _tabStates = MutableStateFlow(
+        listOf(
+            RunnerTabUiState(tabIndex = 0, title = "Tab 1"),
+            RunnerTabUiState(tabIndex = 1, title = "Tab 2")
+        )
+    )
+    val tabStates: StateFlow<List<RunnerTabUiState>> = _tabStates.asStateFlow()
 
-    private val _completedCount = MutableStateFlow(0)
-    val completedCount: StateFlow<Int> = _completedCount.asStateFlow()
+    val anyTabRunning: StateFlow<Boolean> = _tabStates
+        .map { tabs -> tabs.any { it.isRunning } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    private val _currentWebUrl = MutableStateFlow("about:blank")
-    val currentWebUrl: StateFlow<String> = _currentWebUrl.asStateFlow()
+    val totalCompletedCount: StateFlow<Int> = _tabStates
+        .map { tabs -> tabs.sumOf { it.completedCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    private val _logs = MutableStateFlow<List<AutomationLogEntry>>(emptyList())
-    val logs: StateFlow<List<AutomationLogEntry>> = _logs.asStateFlow()
+    private val _tabWebViewEpochs = MutableStateFlow(listOf(0, 0))
+    val tabWebViewEpochs: StateFlow<List<Int>> = _tabWebViewEpochs.asStateFlow()
 
     private var logSequence = 0L
-    private var automationJob: Job? = null
+    private val tabJobs = arrayOfNulls<Job>(2)
+    private var dualStartJob: Job? = null
+
+    private val engines: List<WebViewAutomationEngine> = listOf(
+        WebViewAutomationEngine(
+            tempMailClient = TempMailClient(),
+            profileName = "autotask_tab_1",
+            allowSharedCookieWipe = { !_tabStates.value[1].isRunning }
+        ),
+        WebViewAutomationEngine(
+            tempMailClient = TempMailClient(),
+            profileName = "autotask_tab_2",
+            allowSharedCookieWipe = { !_tabStates.value[0].isRunning }
+        )
+    )
 
     val savedPassword: StateFlow<String> = localAccountStore.accountPassword
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -269,18 +292,35 @@ class MainViewModel(
         if (normalizedUrl.isBlank()) return
         viewModelScope.launch {
             localAccountStore.markTelegramJoined(normalizedUrl)
-            appendLog("Opened Telegram channel: $normalizedUrl", isError = false)
+            appendTabLog(_activeTabIndex.value, "Opened Telegram channel: $normalizedUrl", isError = false)
         }
     }
 
-    fun attachWebView(webView: WebView) {
-        automationEngine.attachWebView(webView) { url ->
-            _currentWebUrl.value = url
+    fun selectTab(tabIndex: Int) {
+        if (tabIndex in engines.indices) {
+            _activeTabIndex.value = tabIndex
         }
     }
 
-    fun detachWebView(webView: WebView) {
-        automationEngine.detachWebView(webView)
+    fun attachWebView(tabIndex: Int, webView: WebView) {
+        val engine = engines.getOrNull(tabIndex) ?: return
+        engine.attachWebView(
+            wv = webView,
+            onUrlChanged = { url ->
+                updateTab(tabIndex) { it.copy(currentWebUrl = url) }
+            },
+            onRendererGone = {
+                appendTabLog(tabIndex, "WebView renderer restarted by OS; recovering cleanly...", isError = true)
+                _tabWebViewEpochs.update { list ->
+                    list.mapIndexed { idx, epoch -> if (idx == tabIndex) epoch + 1 else epoch }
+                }
+            }
+        )
+        updateTab(tabIndex) { it.copy(isIsolatedProfile = engine.isProfileIsolated()) }
+    }
+
+    fun detachWebView(tabIndex: Int, webView: WebView) {
+        engines.getOrNull(tabIndex)?.detachWebView(webView)
     }
 
     fun updatePassword(password: String) {
@@ -295,73 +335,143 @@ class MainViewModel(
         }
     }
 
-    fun startAutomation(passwordInput: String, country: Country2Fa) {
-        if (_isRunning.value) return
+    fun startTab(tabIndex: Int, passwordInput: String, country: Country2Fa) {
+        if (tabIndex !in engines.indices) return
+        if (_tabStates.value[tabIndex].isRunning) return
+
         val cleanPwd = passwordInput.trim()
         if (cleanPwd.length < 6) {
-            appendLog("Password must be at least 6 characters before starting.", isError = true)
+            appendTabLog(tabIndex, "Password must be at least 6 characters before starting.", isError = true)
             return
         }
         val active = activeLicense.value
         if (active == null || !active.isUsableOnDevice(deviceId)) {
-            appendLog("Valid active license required to run automation.", isError = true)
+            appendTabLog(tabIndex, "Valid active license required to run automation.", isError = true)
             return
         }
 
-        _isRunning.value = true
-        _currentStep.value = AutomationStep.STARTING
-        appendLog("Runner started (${country.displayName} ${country.dialCode}).", isError = false)
+        val engine = engines[tabIndex]
+        updateTab(tabIndex) {
+            it.copy(
+                isRunning = true,
+                currentStep = AutomationStep.STARTING,
+                lastError = null
+            )
+        }
+        val isolationLabel = if (engine.isProfileIsolated()) "isolated profile" else "shared session"
+        appendTabLog(
+            tabIndex,
+            "Tab ${tabIndex + 1} started (${country.displayName} ${country.dialCode}, $isolationLabel).",
+            isError = false
+        )
 
-        automationJob = viewModelScope.launch {
+        tabJobs[tabIndex]?.cancel()
+        tabJobs[tabIndex] = viewModelScope.launch {
             localAccountStore.savePassword(cleanPwd)
             localAccountStore.saveCountry(country)
             try {
-                automationEngine.runAutomationLoop(
+                engine.runAutomationLoop(
                     password = cleanPwd,
                     country = country,
-                    onStepChanged = { step -> _currentStep.value = step },
-                    onLog = { msg, err -> appendLog(msg, err) },
+                    onStepChanged = { step ->
+                        updateTab(tabIndex) { it.copy(currentStep = step) }
+                    },
+                    onLog = { msg, err ->
+                        appendTabLog(tabIndex, msg, err)
+                    },
                     onAccountCompleted = { record ->
                         localAccountStore.upsertSavedAccount(record)
-                        _completedCount.value += 1
+                        updateTab(tabIndex) { it.copy(completedCount = it.completedCount + 1) }
                     }
                 )
             } finally {
-                _isRunning.value = false
-                _currentStep.value = AutomationStep.IDLE
+                updateTab(tabIndex) {
+                    it.copy(isRunning = false, currentStep = AutomationStep.IDLE)
+                }
             }
         }
     }
 
-    fun stopAutomation() {
-        automationEngine.requestStop()
-        automationJob?.cancel()
-        automationJob = null
-        _isRunning.value = false
-        _currentStep.value = AutomationStep.IDLE
-        appendLog("Runner stopped by user.", isError = false)
+    fun stopTab(tabIndex: Int) {
+        if (tabIndex !in engines.indices) return
+        engines[tabIndex].requestStop()
+        tabJobs[tabIndex]?.cancel()
+        tabJobs[tabIndex] = null
+        updateTab(tabIndex) {
+            it.copy(isRunning = false, currentStep = AutomationStep.IDLE)
+        }
+        appendTabLog(tabIndex, "Tab ${tabIndex + 1} stopped by user.", isError = false)
     }
 
-    fun wipeSessionNow() {
-        if (_isRunning.value) return
+    fun startBothTabs(passwordInput: String, country: Country2Fa) {
+        val cleanPwd = passwordInput.trim()
+        if (cleanPwd.length < 6) {
+            appendTabLog(_activeTabIndex.value, "Password must be at least 6 characters before starting.", isError = true)
+            return
+        }
+        val active = activeLicense.value
+        if (active == null || !active.isUsableOnDevice(deviceId)) {
+            appendTabLog(_activeTabIndex.value, "Valid active license required to run automation.", isError = true)
+            return
+        }
+        dualStartJob?.cancel()
+        dualStartJob = viewModelScope.launch {
+            if (!_tabStates.value[0].isRunning) {
+                startTab(0, cleanPwd, country)
+                delay(700L)
+            }
+            if (!_tabStates.value[1].isRunning) {
+                startTab(1, cleanPwd, country)
+            }
+        }
+    }
+
+    fun stopAllTabs() {
+        dualStartJob?.cancel()
+        dualStartJob = null
+        for (i in engines.indices) {
+            if (_tabStates.value[i].isRunning || tabJobs[i] != null) {
+                stopTab(i)
+            }
+        }
+    }
+
+    fun wipeTabSession(tabIndex: Int) {
+        if (tabIndex !in engines.indices) return
+        if (_tabStates.value[tabIndex].isRunning) return
         viewModelScope.launch {
-            automationEngine.wipeSessionAndCookies { msg ->
-                appendLog(msg, isError = false)
+            engines[tabIndex].wipeSessionAndCookies { msg ->
+                appendTabLog(tabIndex, msg, isError = false)
             }
+            updateTab(tabIndex) { it.copy(lastError = null) }
         }
+    }
+
+    fun clearTabLogs(tabIndex: Int) {
+        if (tabIndex !in engines.indices) return
+        updateTab(tabIndex) { it.copy(logs = emptyList()) }
     }
 
     fun clearSavedAccounts() {
         viewModelScope.launch {
             localAccountStore.clearSavedAccounts()
-            appendLog("Cleared saved accounts from vault.", isError = false)
+            appendTabLog(_activeTabIndex.value, "Cleared saved accounts from vault.", isError = false)
         }
     }
 
     private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+    private inline fun updateTab(tabIndex: Int, crossinline transform: (RunnerTabUiState) -> RunnerTabUiState) {
+        _tabStates.update { current ->
+            current.mapIndexed { idx, item ->
+                if (idx == tabIndex) transform(item) else item
+            }
+        }
+    }
+
     @Synchronized
-    private fun appendLog(message: String, isError: Boolean) {
+    private fun appendTabLog(tabIndex: Int, message: String, isError: Boolean) {
+        if (tabIndex !in engines.indices) return
         val ts = logTimeFormat.format(Date())
         val entry = AutomationLogEntry(
             id = ++logSequence,
@@ -369,17 +479,29 @@ class MainViewModel(
             message = message,
             isError = isError
         )
-        val current = _logs.value
-        _logs.value = if (current.size >= 120) {
-            current.drop(current.size - 119) + entry
-        } else {
-            current + entry
+        _tabStates.update { current ->
+            current.mapIndexed { idx, tab ->
+                if (idx != tabIndex) {
+                    tab
+                } else {
+                    val updatedLogs = if (tab.logs.size >= 120) {
+                        tab.logs.drop(tab.logs.size - 119) + entry
+                    } else {
+                        tab.logs + entry
+                    }
+                    tab.copy(
+                        logs = updatedLogs,
+                        lastError = if (isError) message else tab.lastError
+                    )
+                }
+            }
         }
     }
 
     override fun onCleared() {
-        automationEngine.requestStop()
-        automationJob?.cancel()
+        dualStartJob?.cancel()
+        engines.forEach { it.requestStop() }
+        tabJobs.forEach { it?.cancel() }
         super.onCleared()
     }
 
@@ -407,8 +529,7 @@ class MainViewModel(
                     deviceId = resolveDeviceId(appContext),
                     licenseRepository = LicenseRepository(appContext),
                     telegramConfigRepository = TelegramConfigRepository(appContext),
-                    localAccountStore = LocalAccountStore(appContext),
-                    automationEngine = WebViewAutomationEngine(TempMailClient())
+                    localAccountStore = LocalAccountStore(appContext)
                 )
             }
         }

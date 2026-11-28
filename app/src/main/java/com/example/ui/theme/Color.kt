@@ -21,6 +21,7 @@ val AmberContainer = Color(0xFF452700)
 val AmberOnContainer = Color(0xFFFDE68A)
 
 val CyanTertiary = Color(0xFF38BDF8)
+val CyanBright = Color(0xFF7DD3FC)
 val CyanContainer = Color(0xFF0C4A6E)
 
 val TelegramSky = Color(0xFF29B6F6)

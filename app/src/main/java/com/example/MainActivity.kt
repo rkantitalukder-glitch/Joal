@@ -20,6 +20,8 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -157,22 +159,22 @@ private fun AuthenticatedShell(
     val hasJoinedTelegram by viewModel.hasJoinedTelegramChannel.collectAsStateWithLifecycle()
     val isSavingTelegramConfig by viewModel.isSavingTelegramConfig.collectAsStateWithLifecycle()
 
-    val isRunning by viewModel.isRunning.collectAsStateWithLifecycle()
-    val currentStep by viewModel.currentStep.collectAsStateWithLifecycle()
-    val completedCount by viewModel.completedCount.collectAsStateWithLifecycle()
-    val currentWebUrl by viewModel.currentWebUrl.collectAsStateWithLifecycle()
+    val activeTabIndex by viewModel.activeTabIndex.collectAsStateWithLifecycle()
+    val tabStates by viewModel.tabStates.collectAsStateWithLifecycle()
+    val tabWebViewEpochs by viewModel.tabWebViewEpochs.collectAsStateWithLifecycle()
     val savedPassword by viewModel.savedPassword.collectAsStateWithLifecycle()
     val selectedCountry by viewModel.selectedCountry.collectAsStateWithLifecycle()
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
-    val logs by viewModel.logs.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(AppTab.RUNNER) }
     var gateShowsAdmin by remember { mutableStateOf(false) }
     var openAdminTelegramSection by remember { mutableStateOf(false) }
     var prefillLicenseKey by remember { mutableStateOf("") }
 
+    val runningTabCount = remember(tabStates) { tabStates.count { it.isRunning } }
+
     val performSignOut: () -> Unit = {
-        viewModel.stopAutomation()
+        viewModel.stopAllTabs()
         signOutGoogle(credentialManager, scope, onSignedOut)
     }
 
@@ -281,10 +283,44 @@ private fun AuthenticatedShell(
                                         selectedTab = tab
                                     },
                                     icon = {
-                                        Icon(
-                                            imageVector = tab.icon,
-                                            contentDescription = stringResource(tab.labelRes)
-                                        )
+                                        if (tab == AppTab.RUNNER && runningTabCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    ) {
+                                                        Text("$runningTabCount")
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = tab.icon,
+                                                    contentDescription = stringResource(tab.labelRes)
+                                                )
+                                            }
+                                        } else if (tab == AppTab.VAULT && savedAccounts.isNotEmpty()) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.tertiary
+                                                    ) {
+                                                        Text("${savedAccounts.size}")
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = tab.icon,
+                                                    contentDescription = stringResource(tab.labelRes)
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = tab.icon,
+                                                contentDescription = stringResource(tab.labelRes)
+                                            )
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -346,23 +382,25 @@ private fun AuthenticatedShell(
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     when (selectedTab) {
                         AppTab.RUNNER -> RunnerScreen(
-                            isRunning = isRunning,
-                            currentStep = currentStep,
-                            completedCount = completedCount,
-                            currentWebUrl = currentWebUrl,
+                            tabStates = tabStates,
+                            activeTabIndex = activeTabIndex,
+                            tabWebViewEpochs = tabWebViewEpochs,
                             savedPassword = savedPassword,
                             selectedCountry = selectedCountry,
-                            logs = logs,
                             telegramConfig = telegramConfig,
                             hasJoinedTelegram = hasJoinedTelegram,
                             onTelegramOpened = viewModel::markTelegramChannelJoined,
+                            onSelectTab = viewModel::selectTab,
                             onAttachWebView = viewModel::attachWebView,
                             onDetachWebView = viewModel::detachWebView,
                             onPasswordChange = viewModel::updatePassword,
                             onCountryChange = viewModel::updateCountry,
-                            onStart = viewModel::startAutomation,
-                            onStop = viewModel::stopAutomation,
-                            onWipeSession = viewModel::wipeSessionNow
+                            onStartTab = viewModel::startTab,
+                            onStopTab = viewModel::stopTab,
+                            onStartBoth = viewModel::startBothTabs,
+                            onStopAll = viewModel::stopAllTabs,
+                            onWipeTab = viewModel::wipeTabSession,
+                            onClearTabLogs = viewModel::clearTabLogs
                         )
 
                         AppTab.VAULT -> VaultScreen(
