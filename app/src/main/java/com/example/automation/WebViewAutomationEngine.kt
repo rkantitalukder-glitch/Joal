@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.CookieManager
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -205,6 +207,8 @@ class WebViewAutomationEngine(
         webView = wv
         wv.setBackgroundColor(Color.parseColor("#070D1A"))
         wv.isNestedScrollingEnabled = true
+        wv.isFocusable = true
+        wv.isFocusableInTouchMode = true
         wv.onResume()
         wv.resumeTimers()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -268,6 +272,12 @@ class WebViewAutomationEngine(
                 return true
             }
 
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress >= 95) {
+                    isPageLoading = false
+                }
+            }
+
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -278,6 +288,8 @@ class WebViewAutomationEngine(
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 val tempWv = WebView(mainWv.context).apply {
                     settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
                         private var redirected = false
                         private fun forward(u: String?) {
@@ -304,6 +316,12 @@ class WebViewAutomationEngine(
                         }
                     }
                 }
+                mainWv.postDelayed({
+                    runCatching {
+                        tempWv.stopLoading()
+                        tempWv.destroy()
+                    }
+                }, 10_000L)
                 transport.webView = tempWv
                 resultMsg.sendToTarget()
                 return true
@@ -371,13 +389,15 @@ class WebViewAutomationEngine(
     private suspend fun evalJs(script: String): String {
         val wv = webView ?: throw IllegalStateException("WebView is not mounted")
         return withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
-                wv.evaluateJavascript(script) { raw ->
-                    if (cont.isActive) {
-                        cont.resume(raw ?: "null")
+            withTimeoutOrNull(8_000L) {
+                suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript(script) { raw ->
+                        if (cont.isActive) {
+                            cont.resume(raw ?: "null")
+                        }
                     }
                 }
-            }
+            } ?: "null"
         }
     }
 
@@ -408,38 +428,83 @@ class WebViewAutomationEngine(
 
     suspend fun wipeSessionAndCookies(log: (String) -> Unit = {}) {
         withContext(Dispatchers.Main) {
-            val cm = CookieManager.getInstance()
-            suspendCancellableCoroutine<Unit> { cont ->
-                cm.removeAllCookies {
-                    cm.flush()
-                    if (cont.isActive) cont.resume(Unit)
-                }
-            }
-            WebStorage.getInstance().deleteAllData()
-            webView?.let { wv ->
-                wv.clearCache(true)
-                wv.clearFormData()
-                wv.clearHistory()
+            runCatching { webView?.stopLoading() }
+            isPageLoading = false
+        }
+        withTimeoutOrNull(950L) {
+            runCatching {
+                evalJs(
+                    """
+                    (function() {
+                      try { localStorage.clear(); sessionStorage.clear(); } catch(e) {}
+                      try {
+                        if (typeof caches !== 'undefined') caches.keys().then(function(ks) { ks.forEach(function(k) { caches.delete(k); }); });
+                        if (typeof indexedDB !== 'undefined' && indexedDB.databases) {
+                          indexedDB.databases().then(function(dbs) { dbs.forEach(function(d) { if (d && d.name) indexedDB.deleteDatabase(d.name); }); });
+                        }
+                        if (navigator && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                          navigator.serviceWorker.getRegistrations().then(function(regs) { regs.forEach(function(r) { r.unregister(); }); });
+                        }
+                      } catch(e) {}
+                      return true;
+                    })();
+                    """.trimIndent()
+                )
             }
         }
-        try {
-            evalJs(
-                """
-                (function() {
-                  try { localStorage.clear(); sessionStorage.clear(); } catch(e) {}
-                  try {
-                    if (typeof caches !== 'undefined') caches.keys().then(ks => ks.forEach(k => caches.delete(k)));
-                    if (typeof indexedDB !== 'undefined' && indexedDB.databases) {
-                      indexedDB.databases().then(dbs => dbs.forEach(d => d.name && indexedDB.deleteDatabase(d.name)));
-                    }
-                  } catch(e) {}
-                  return true;
-                })();
-                """.trimIndent()
-            )
-        } catch (_: Throwable) {}
         withContext(Dispatchers.Main) {
-            webView?.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+            val cm = CookieManager.getInstance()
+            runCatching { cm.removeSessionCookies(null) }
+            withTimeoutOrNull(2_000L) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    runCatching {
+                        cm.removeAllCookies {
+                            runCatching { cm.flush() }
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            }
+            // Fallback for Android OEM WebViews where removeAllCookies callback stalls or leaves domain cookies
+            if (runCatching { cm.hasCookies() }.getOrDefault(false)) {
+                runCatching { cm.removeAllCookies(null) }
+                val metaDomains = listOf(
+                    "https://www.meta.ai",
+                    "https://meta.ai",
+                    "https://auth.meta.com",
+                    "https://accountscenter.meta.com",
+                    "https://muse.ai",
+                    "https://www.facebook.com",
+                    "https://m.facebook.com"
+                )
+                for (domainUrl in metaDomains) {
+                    val cookieHeader = runCatching { cm.getCookie(domainUrl) }.getOrNull().orEmpty()
+                    if (cookieHeader.isNotBlank()) {
+                        cookieHeader.split(";").forEach { pair ->
+                            val name = pair.substringBefore("=").trim()
+                            if (name.isNotEmpty()) {
+                                runCatching {
+                                    cm.setCookie(domainUrl, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            runCatching {
+                cm.setAcceptCookie(true)
+                webView?.let { cm.setAcceptThirdPartyCookies(it, true) }
+                cm.flush()
+            }
+            runCatching { WebStorage.getInstance().deleteAllData() }
+            webView?.let { wv ->
+                runCatching { wv.clearCache(true) }
+                runCatching { wv.clearFormData() }
+                runCatching { wv.clearHistory() }
+                wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+            }
         }
         delay(180)
         log("Cleared WebView cookies, WebStorage, cache, and DOM storage.")
@@ -466,10 +531,12 @@ class WebViewAutomationEngine(
                 (function() {
                   var txt = ((document.body && document.body.innerText) || '').trim();
                   var href = (window.location.href || '').toLowerCase();
+                  var hasInteractive = !!document.querySelector('a[href], button, input, [role="button"]');
                   return JSON.stringify({
                     ready: document.readyState === 'complete',
                     interactive: document.readyState === 'interactive',
                     hasContent: txt.length > 20,
+                    hasInteractive: hasInteractive,
                     isStandby: href.startsWith('https://localhost/'),
                     url: href
                   });
@@ -481,13 +548,22 @@ class WebViewAutomationEngine(
                 val ready = readyInfo.optBoolean("ready", false)
                 val interactive = readyInfo.optBoolean("interactive", false)
                 val hasContent = readyInfo.optBoolean("hasContent", false)
+                val hasInteractive = readyInfo.optBoolean("hasInteractive", false)
                 val currentUrl = readyInfo.optString("url", "")
                 val hostMatched = targetHost.isBlank() || currentUrl.contains(targetHost)
                 val elapsed = System.currentTimeMillis() - startMs
                 val pathMatched = targetPathSeg.isBlank() ||
                     currentUrl.contains(targetPathSeg) ||
-                    (elapsed > 1800L && !isPageLoading)
-                if (!isStandby && hostMatched && pathMatched && hasContent && (ready || (interactive && elapsed > 3500L))) {
+                    (elapsed > 1500L && !isPageLoading) ||
+                    elapsed > 4000L
+                if (!isStandby && hostMatched && pathMatched && hasContent &&
+                    (ready ||
+                        (interactive && elapsed > 1200L) ||
+                        (hasInteractive && elapsed > 1500L) ||
+                        (!isPageLoading && elapsed > 1500L) ||
+                        elapsed > 4500L)
+                ) {
+                    isPageLoading = false
                     break
                 }
             }
@@ -831,6 +907,184 @@ class WebViewAutomationEngine(
         throw IllegalStateException(lastError)
     }
 
+    private suspend fun measureElementCenter(targets: List<String>): JSONObject? {
+        val targetsJson = JSONArray(targets).toString()
+        val firstPass = evalJsJson(
+            """
+            (function() {
+              var targetList = $targetsJson;
+              var roots = [document];
+              try {
+                var maybeHost = document.querySelectorAll('*');
+                var cap = Math.min(maybeHost.length, 450);
+                for (var hi = 0; hi < cap; hi++) {
+                  if (maybeHost[hi].shadowRoot) roots.push(maybeHost[hi].shadowRoot);
+                }
+              } catch(e) {}
+              var queryDeep = function(sel) {
+                var out = [];
+                for (var r = 0; r < roots.length; r++) {
+                  try {
+                    var nl = roots[r].querySelectorAll(sel);
+                    for (var j = 0; j < nl.length; j++) out.push(nl[j]);
+                  } catch(e) {}
+                }
+                return out;
+              };
+              var vv0 = window.visualViewport;
+              var vw0 = (vv0 && vv0.width > 0) ? vv0.width : (window.innerWidth || 1080);
+              var isVisible = function(node) {
+                if (!node || !node.isConnected) return false;
+                if (node.getClientRects && node.getClientRects().length === 0) return false;
+                var r = node.getBoundingClientRect();
+                if (!r || r.width < 2 || r.height < 2) return false;
+                if (r.right <= 2 || r.left >= vw0 - 2) return false;
+                if (node.closest && node.closest('[aria-hidden="true"], [inert]')) return false;
+                var cur = node;
+                for (var depth = 0; depth < 6 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; depth++) {
+                  try {
+                    var st = window.getComputedStyle(cur);
+                    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0') return false;
+                  } catch(e) {}
+                  cur = cur.parentElement;
+                }
+                return true;
+              };
+              var isEnabled = function(node) {
+                return !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !(node.closest && node.closest('[aria-disabled="true"]'));
+              };
+              var getLabel = function(node) {
+                return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
+                  .replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+              };
+              var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [aria-haspopup], input[type="button"], input[type="submit"], [tabindex="0"]';
+              var clickableClosest = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [tabindex="0"], input[type="button"], input[type="submit"]';
+              var interactive = queryDeep(interactiveQuery).filter(function(n) { return isVisible(n) && isEnabled(n); });
+              var el = null;
+              for (var i = 0; i < targetList.length && !el; i++) {
+                var target = targetList[i];
+                if (!target) continue;
+                var looksLikeCss = target.indexOf('[') >= 0 || target.indexOf('.') >= 0 || target.indexOf('#') >= 0 || target.indexOf('>') >= 0 || target.startsWith('input') || target.startsWith('button') || target.startsWith('a[');
+                if (looksLikeCss) {
+                  try {
+                    var bySel = queryDeep(target).filter(function(n) { return isVisible(n) && isEnabled(n); });
+                    if (bySel.length > 0) { el = bySel[0]; break; }
+                  } catch(e) {}
+                }
+                var needle = String(target).replace(/\s+/g, ' ').trim().toLowerCase();
+                if (!needle) continue;
+                var exactHits = interactive.filter(function(n) { return getLabel(n) === needle; });
+                if (exactHits.length > 0) { el = exactHits[0]; break; }
+              }
+              for (var j = 0; j < targetList.length && !el; j++) {
+                var n2 = String(targetList[j] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                if (!n2) continue;
+                var incHits = interactive.filter(function(n) { return getLabel(n).includes(n2); });
+                if (incHits.length > 0) { el = incHits[0]; break; }
+              }
+              if (!el) return JSON.stringify({ ok: false });
+              var clickable = el.closest(clickableClosest) || el;
+              var r = clickable.getBoundingClientRect();
+              var vv = window.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+              var cy0 = r.top + r.height / 2 - oy;
+              var scrolled = false;
+              if (cy0 < 8 || cy0 > ih - 8) {
+                if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', behavior: 'auto' });
+                scrolled = true;
+                r = clickable.getBoundingClientRect();
+                vv = window.visualViewport;
+                ox = vv ? (vv.offsetLeft || 0) : 0;
+                oy = vv ? (vv.offsetTop || 0) : 0;
+                iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+              }
+              var linkEl = clickable.tagName === 'A' ? clickable : (clickable.querySelector('a[href]') || (clickable.closest && clickable.closest('a[href]')));
+              var resolvedHref = (linkEl && (linkEl.href || linkEl.getAttribute('href'))) || clickable.href || clickable.getAttribute('href') || '';
+              return JSON.stringify({
+                ok: true,
+                scrolled: scrolled,
+                text: (clickable.innerText || clickable.textContent || '').trim().slice(0, 60),
+                href: resolvedHref,
+                cx: r.left + r.width / 2 - ox,
+                cy: r.top + r.height / 2 - oy,
+                iw: iw,
+                ih: ih
+              });
+            })();
+            """.trimIndent()
+        )
+        if (firstPass != null && firstPass.optBoolean("ok") && firstPass.optBoolean("scrolled")) {
+            delay(70)
+            return measureElementCenterNoScroll(targets) ?: firstPass
+        }
+        return firstPass
+    }
+
+    private suspend fun measureElementCenterNoScroll(targets: List<String>): JSONObject? {
+        val targetsJson = JSONArray(targets).toString()
+        return evalJsJson(
+            """
+            (function() {
+              var targetList = $targetsJson;
+              var interactiveQuery = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [aria-haspopup], input[type="button"], input[type="submit"], [tabindex="0"]';
+              var clickableClosest = 'a, button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="listitem"], [tabindex="0"], input[type="button"], input[type="submit"]';
+              var isVis = function(node) {
+                if (!node || !node.isConnected) return false;
+                var r = node.getBoundingClientRect();
+                return r && r.width >= 2 && r.height >= 2;
+              };
+              var getLabel = function(node) {
+                return (node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || '')
+                  .replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+              };
+              var interactive = Array.from(document.querySelectorAll(interactiveQuery)).filter(isVis);
+              var el = null;
+              for (var i = 0; i < targetList.length && !el; i++) {
+                var t = targetList[i];
+                if (!t) continue;
+                var looksLikeCss = t.indexOf('[') >= 0 || t.indexOf('.') >= 0 || t.indexOf('#') >= 0 || t.indexOf('>') >= 0 || t.startsWith('input') || t.startsWith('button') || t.startsWith('a[');
+                if (looksLikeCss) {
+                  try {
+                    var bySel = Array.from(document.querySelectorAll(t)).filter(isVis);
+                    if (bySel.length > 0) { el = bySel[0]; break; }
+                  } catch(e) {}
+                }
+                var needle = String(t).replace(/\s+/g, ' ').trim().toLowerCase();
+                el = interactive.find(function(n) { return getLabel(n) === needle; }) || null;
+              }
+              for (var j = 0; j < targetList.length && !el; j++) {
+                var n2 = String(targetList[j] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                if (!n2) continue;
+                el = interactive.find(function(n) { return getLabel(n).includes(n2); }) || null;
+              }
+              if (!el) return JSON.stringify({ ok: false });
+              var clickable = el.closest(clickableClosest) || el;
+              var r = clickable.getBoundingClientRect();
+              var vv = window.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+              var linkEl = clickable.tagName === 'A' ? clickable : (clickable.querySelector('a[href]') || (clickable.closest && clickable.closest('a[href]')));
+              var resolvedHref = (linkEl && (linkEl.href || linkEl.getAttribute('href'))) || clickable.href || clickable.getAttribute('href') || '';
+              return JSON.stringify({
+                ok: true,
+                text: (clickable.innerText || clickable.textContent || '').trim().slice(0, 60),
+                href: resolvedHref,
+                cx: r.left + r.width / 2 - ox,
+                cy: r.top + r.height / 2 - oy,
+                iw: iw,
+                ih: ih
+              });
+            })();
+            """.trimIndent()
+        )
+    }
+
     private suspend fun clickUntilNextScreen(
         clickTargets: List<String>,
         nextTargets: List<String>,
@@ -844,10 +1098,11 @@ class WebViewAutomationEngine(
             if (waitForElement(nextTargets, 90L) != null) return
             val clicked = runCatching { clickElement(clickTargets, 1800L) }.getOrNull()
             if (clicked != null && clickTry >= 2) {
-                val cx = clicked.optDouble("cx", -1.0)
-                val cy = clicked.optDouble("cy", -1.0)
-                val iw = clicked.optDouble("iw", 0.0)
-                val ih = clicked.optDouble("ih", 0.0)
+                val fresh = measureElementCenter(clickTargets)?.takeIf { it.optBoolean("ok") } ?: clicked
+                val cx = fresh.optDouble("cx", -1.0)
+                val cy = fresh.optDouble("cy", -1.0)
+                val iw = fresh.optDouble("iw", 0.0)
+                val ih = fresh.optDouble("ih", 0.0)
                 if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                     tapWebViewAtCssPoint(cx, cy, iw, ih)
                 }
@@ -1340,24 +1595,85 @@ class WebViewAutomationEngine(
         if (innerW <= 0.0 || innerH <= 0.0) return
         val coords = withContext(Dispatchers.Main) {
             if (wv.width <= 0 || wv.height <= 0) return@withContext null
-            val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(1f, (wv.width - 1).toFloat())
-            val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(1f, (wv.height - 1).toFloat())
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.requestFocus()
+            val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(2f, (wv.width - 2).toFloat())
+            val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(2f, (wv.height - 2).toFloat())
             x to y
         } ?: return
         val downTime = SystemClock.uptimeMillis()
         withContext(Dispatchers.Main) {
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, coords.first, coords.second, 0).apply {
-                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            }
+            val props = arrayOf(
+                MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            )
+            val pCoords = arrayOf(
+                MotionEvent.PointerCoords().apply {
+                    x = coords.first
+                    y = coords.second
+                    pressure = 1.0f
+                    size = 1.0f
+                    touchMajor = 12f
+                    touchMinor = 12f
+                }
+            )
+            val down = MotionEvent.obtain(
+                downTime,
+                downTime,
+                MotionEvent.ACTION_DOWN,
+                1,
+                props,
+                pCoords,
+                0,
+                0,
+                1.0f,
+                1.0f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
             wv.dispatchTouchEvent(down)
             down.recycle()
         }
-        delay(45)
+        delay(55)
         withContext(Dispatchers.Main) {
             val upTime = SystemClock.uptimeMillis()
-            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, coords.first, coords.second, 0).apply {
-                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            }
+            val props = arrayOf(
+                MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            )
+            val pCoords = arrayOf(
+                MotionEvent.PointerCoords().apply {
+                    x = coords.first
+                    y = coords.second
+                    pressure = 1.0f
+                    size = 1.0f
+                    touchMajor = 12f
+                    touchMinor = 12f
+                }
+            )
+            val up = MotionEvent.obtain(
+                downTime,
+                upTime,
+                MotionEvent.ACTION_UP,
+                1,
+                props,
+                pCoords,
+                0,
+                0,
+                1.0f,
+                1.0f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
             wv.dispatchTouchEvent(up)
             up.recycle()
         }
@@ -1366,6 +1682,9 @@ class WebViewAutomationEngine(
     private suspend fun pressEnterOnWebView() {
         val wv = webView ?: return
         withContext(Dispatchers.Main) {
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.requestFocus()
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
@@ -2744,94 +3063,184 @@ class WebViewAutomationEngine(
                             runCatching { clickElement(listOf(overlayOnAuth), 900L) }
                             waitTick(250L)
                         }
-                        if (waitForElement(nextTargets, 5500L) != null) {
+                        if (waitForElement(nextTargets, 4500L) != null) {
                             opened = true
                             break
                         }
                     }
 
-                    // Dismiss cookie / app banners that swallow taps on different phones/regions
-                    val overlayBtn = waitForElement(overlayDismissTargets, 180L)
+                    // Dismiss cookie / app banners that swallow taps or shift layout on different phones
+                    val overlayBtn = waitForElement(overlayDismissTargets, 160L)
                     if (overlayBtn != null) {
-                        runCatching { clickElement(listOf(overlayBtn), 1000L) }
-                        waitTick(250L)
+                        runCatching { clickElement(listOf(overlayBtn), 900L) }
+                        waitTick(240L)
                         if (waitForElement(nextTargets, 200L) != null) {
                             opened = true
                             break
                         }
                     }
 
-                    var clickRes = runCatching { clickElement(loginTargets, 2200L) }.getOrNull()
-                    if (clickRes == null) {
-                        // On narrow phones, Log in may sit inside a collapsed Menu / Sidebar drawer
-                        val menuBtn = runCatching { clickElement(menuTargets, 1000L) }.getOrNull()
-                        if (menuBtn != null) {
-                            val mcx = menuBtn.optDouble("cx", -1.0)
-                            val mcy = menuBtn.optDouble("cy", -1.0)
-                            val miw = menuBtn.optDouble("iw", 0.0)
-                            val mih = menuBtn.optDouble("ih", 0.0)
-                            if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0 && waitForElement(loginTargets, 220L) == null) {
-                                tapWebViewAtCssPoint(mcx, mcy, miw, mih)
+                    if (tapAttempt >= 2) {
+                        runCatching {
+                            evalJs(
+                                """
+                                (function() {
+                                  var btns = Array.from(document.querySelectorAll('button, [role="button"], a'));
+                                  for (var i = 0; i < btns.length; i++) {
+                                    var b = btns[i];
+                                    var r = b.getBoundingClientRect();
+                                    if (!r || r.top < 0 || r.top > 180 || r.width > 64 || r.height > 64) continue;
+                                    var aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                                    var txt = (b.innerText || b.textContent || '').trim();
+                                    var looksClose = aria.includes('close') || aria.includes('dismiss') || txt === '×' || txt === '✕' || txt === 'X';
+                                    if (!looksClose) continue;
+                                    var box = b.parentElement;
+                                    for (var d = 0; d < 4 && box; d++) {
+                                      var bt = (box.innerText || '').toLowerCase();
+                                      if (bt.includes('meta ai') && bt.includes('get')) {
+                                        b.click();
+                                        return true;
+                                      }
+                                      box = box.parentElement;
+                                    }
+                                  }
+                                  return false;
+                                })();
+                                """.trimIndent()
+                            )
+                        }
+                        waitTick(140L)
+                    }
+
+                    var resolvedHref = ""
+                    var usedText = "Log in"
+
+                    if (tapAttempt % 2 == 0) {
+                        // Even attempts: pure native finger touch FIRST (triggers trusted user activation without synthetic click debounce)
+                        var targetBox = measureElementCenter(loginTargets)
+                        if (targetBox == null || !targetBox.optBoolean("ok")) {
+                            val menuBtn = runCatching { clickElement(menuTargets, 900L) }.getOrNull()
+                            if (menuBtn != null) {
+                                val freshMenu = measureElementCenter(menuTargets)?.takeIf { it.optBoolean("ok") } ?: menuBtn
+                                val mcx = freshMenu.optDouble("cx", -1.0)
+                                val mcy = freshMenu.optDouble("cy", -1.0)
+                                val miw = freshMenu.optDouble("iw", 0.0)
+                                val mih = freshMenu.optDouble("ih", 0.0)
+                                if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0 && waitForElement(loginTargets, 200L) == null) {
+                                    tapWebViewAtCssPoint(mcx, mcy, miw, mih)
+                                }
+                                waitTick(350L)
+                                targetBox = measureElementCenter(loginTargets)
                             }
+                        }
+                        if (targetBox != null && targetBox.optBoolean("ok")) {
+                            resolvedHref = targetBox.optString("href")
+                            usedText = targetBox.optString("text").ifBlank { "Log in" }
+                            val cx = targetBox.optDouble("cx", -1.0)
+                            val cy = targetBox.optDouble("cy", -1.0)
+                            val iw = targetBox.optDouble("iw", 0.0)
+                            val ih = targetBox.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                onLog("Tapped Login ($usedText) [try $tapAttempt/6].", false)
+                                waitTick(650L)
+                                if (waitForElement(nextTargets, 1100L) != null) {
+                                    opened = true
+                                    break
+                                }
+                            }
+                            if (!getWebViewUrl().contains("auth.meta.com", ignoreCase = true) &&
+                                waitForElement(loginTargets, 140L) != null
+                            ) {
+                                runCatching { clickElement(loginTargets, 1400L) }
+                                waitTick(350L)
+                                if (waitForElement(nextTargets, 750L) != null) {
+                                    opened = true
+                                    break
+                                }
+                                pressEnterOnWebView()
+                                waitTick(450L)
+                            }
+                        } else {
                             waitTick(350L)
-                            clickRes = runCatching { clickElement(loginTargets, 2000L) }.getOrNull()
+                        }
+                    } else {
+                        // Odd attempts: DOM/React clickElement first, then fresh-coordinate finger tap + Enter if still on meta.ai
+                        var clickRes = runCatching { clickElement(loginTargets, 1800L) }.getOrNull()
+                        if (clickRes == null) {
+                            val menuBtn = runCatching { clickElement(menuTargets, 900L) }.getOrNull()
+                            if (menuBtn != null) {
+                                val freshMenu = measureElementCenter(menuTargets)?.takeIf { it.optBoolean("ok") } ?: menuBtn
+                                val mcx = freshMenu.optDouble("cx", -1.0)
+                                val mcy = freshMenu.optDouble("cy", -1.0)
+                                val miw = freshMenu.optDouble("iw", 0.0)
+                                val mih = freshMenu.optDouble("ih", 0.0)
+                                if (mcx > 0 && mcy > 0 && miw > 0 && mih > 0 && waitForElement(loginTargets, 200L) == null) {
+                                    tapWebViewAtCssPoint(mcx, mcy, miw, mih)
+                                }
+                                waitTick(350L)
+                                clickRes = runCatching { clickElement(loginTargets, 1600L) }.getOrNull()
+                            }
+                        }
+                        if (clickRes != null) {
+                            resolvedHref = clickRes.optString("href")
+                            usedText = clickRes.optString("text").ifBlank { "Log in" }
+                            onLog("Clicked Login ($usedText) [try $tapAttempt/6].", false)
+                            waitTick(450L)
+                            if (waitForElement(nextTargets, 950L) != null) {
+                                opened = true
+                                break
+                            }
+                            val midUrl = getWebViewUrl()
+                            if (!midUrl.contains("auth.meta.com", ignoreCase = true) &&
+                                waitForElement(loginTargets, 140L) != null
+                            ) {
+                                val freshBox = measureElementCenter(loginTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                                if (resolvedHref.isBlank()) resolvedHref = freshBox.optString("href")
+                                val cx = freshBox.optDouble("cx", -1.0)
+                                val cy = freshBox.optDouble("cy", -1.0)
+                                val iw = freshBox.optDouble("iw", 0.0)
+                                val ih = freshBox.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                    waitTick(600L)
+                                }
+                                if (waitForElement(nextTargets, 900L) != null) {
+                                    opened = true
+                                    break
+                                }
+                                if (!getWebViewUrl().contains("auth.meta.com", ignoreCase = true)) {
+                                    pressEnterOnWebView()
+                                    waitTick(450L)
+                                }
+                            }
+                        } else {
+                            waitTick(400L)
                         }
                     }
 
-                    if (clickRes != null) {
-                        val href = clickRes.optString("href")
-                        onLog("Clicked Login (${clickRes.optString("text")}) [try $tapAttempt/6].", false)
-                        waitTick(600L)
-                        if (waitForElement(nextTargets, 2200L) != null) {
+                    if (waitForElement(nextTargets, 950L) != null) {
+                        opened = true
+                        break
+                    }
+                    val curUrlAfter = getWebViewUrl()
+                    if ((resolvedHref.contains("auth.meta.com") || resolvedHref.contains("/login")) &&
+                        !curUrlAfter.contains("auth.meta.com", ignoreCase = true)
+                    ) {
+                        val targetNav = if (resolvedHref.startsWith("/")) "https://www.meta.ai$resolvedHref" else resolvedHref
+                        navigateAndWait(targetNav, 500L)
+                        if (waitForElement(nextTargets, 3200L) != null) {
                             opened = true
                             break
                         }
-                        // Real MotionEvent tap fallback ONLY when Login is still on screen and page isn't transitioning
-                        val midUrl = getWebViewUrl()
-                        if (!midUrl.contains("auth.meta.com", ignoreCase = true) &&
-                            !isPageLoading &&
-                            waitForElement(loginTargets, 180L) != null
-                        ) {
-                            val cx = clickRes.optDouble("cx", -1.0)
-                            val cy = clickRes.optDouble("cy", -1.0)
-                            val iw = clickRes.optDouble("iw", 0.0)
-                            val ih = clickRes.optDouble("ih", 0.0)
-                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                                tapWebViewAtCssPoint(cx, cy, iw, ih)
-                                waitTick(650L)
-                            }
-                            if (tapAttempt >= 2 &&
-                                waitForElement(nextTargets, 1200L) == null &&
-                                !getWebViewUrl().contains("auth.meta.com", ignoreCase = true) &&
-                                !isPageLoading
-                            ) {
-                                pressEnterOnWebView()
-                                waitTick(550L)
-                            }
-                        }
-                        if (waitForElement(nextTargets, 2400L) != null) {
+                    }
+                    if (curUrlAfter.contains("auth.meta.com", ignoreCase = true) ||
+                        curUrlAfter.contains("accountscenter.meta.com", ignoreCase = true)
+                    ) {
+                        if (waitForElement(nextTargets, 4500L) != null) {
                             opened = true
                             break
                         }
-                        val curUrlAfter = getWebViewUrl()
-                        if ((href.contains("auth.meta.com") || href.contains("/login")) &&
-                            !curUrlAfter.contains("auth.meta.com", ignoreCase = true)
-                        ) {
-                            val targetNav = if (href.startsWith("/")) "https://www.meta.ai$href" else href
-                            navigateAndWait(targetNav, 550L)
-                            if (waitForElement(nextTargets, 3500L) != null) {
-                                opened = true
-                                break
-                            }
-                        }
-                        if (curUrlAfter.contains("auth.meta.com", ignoreCase = true) || isPageLoading) {
-                            if (waitForElement(nextTargets, 5500L) != null) {
-                                opened = true
-                                break
-                            }
-                        }
-                    } else {
-                        waitTick(500L)
                     }
                 }
                 if (!opened) {
@@ -2918,10 +3327,11 @@ class WebViewAutomationEngine(
                         val nowAuth = getWebViewUrl().contains("auth.meta.com", ignoreCase = true)
                         if (nowAuth && waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null && waitForElement(switchToEmailTargets, 90L) == null) return
                         if (clicked != null && waitForElement(listOf(matched), 100L) != null) {
-                            val cx = clicked.optDouble("cx", -1.0)
-                            val cy = clicked.optDouble("cy", -1.0)
-                            val iw = clicked.optDouble("iw", 0.0)
-                            val ih = clicked.optDouble("ih", 0.0)
+                            val freshOpt = measureElementCenter(listOf(matched))?.takeIf { it.optBoolean("ok") } ?: clicked
+                            val cx = freshOpt.optDouble("cx", -1.0)
+                            val cy = freshOpt.optDouble("cy", -1.0)
+                            val iw = freshOpt.optDouble("iw", 0.0)
+                            val ih = freshOpt.optDouble("ih", 0.0)
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
                                 waitTick(350L)
