@@ -2,11 +2,18 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -43,11 +50,13 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
@@ -112,9 +121,223 @@ import com.example.ui.theme.MidnightOutline
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.MidnightSurfaceElevated
 import com.example.ui.theme.MidnightSurfaceVariant
+import kotlin.math.roundToInt
 
-private class TabWebContainer(context: Context) : FrameLayout(context) {
+private fun Context.dpPx(dp: Float): Int =
+    (dp * resources.displayMetrics.density).roundToInt()
+
+private class TabWebContainer(
+    context: Context,
+    val tabIndex: Int
+) : LinearLayout(context) {
     var allowUserTouch: Boolean = true
+    var onSelectPane: (() -> Unit)? = null
+    var onToggleRunPane: (() -> Unit)? = null
+    var onWipePane: (() -> Unit)? = null
+    var onToggleFocusPane: (() -> Unit)? = null
+
+    val webSlot: FrameLayout
+    private val statusDot: View
+    private val titleView: TextView
+    private val countPill: TextView
+    private val toggleBtn: TextView
+    private val wipeBtn: TextView
+    private val focusBtn: TextView
+    private val borderDrawable: GradientDrawable
+
+    private val accentColor: Int = if (tabIndex == 0) {
+        AndroidColor.parseColor("#10B981")
+    } else {
+        AndroidColor.parseColor("#22D3EE")
+    }
+    private val accentFillColor: Int = if (tabIndex == 0) {
+        AndroidColor.parseColor("#143B2E")
+    } else {
+        AndroidColor.parseColor("#103242")
+    }
+
+    init {
+        orientation = VERTICAL
+        clipToOutline = true
+        clipChildren = true
+        clipToPadding = true
+
+        borderDrawable = GradientDrawable().apply {
+            setColor(AndroidColor.parseColor("#030711"))
+            cornerRadius = context.dpPx(12f).toFloat()
+            setStroke(context.dpPx(1.25f), AndroidColor.parseColor("#1F2B3E"))
+        }
+        background = borderDrawable
+
+        val headerBar = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(AndroidColor.parseColor("#0D1526"))
+            setPadding(context.dpPx(8f), context.dpPx(2f), context.dpPx(6f), context.dpPx(2f))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(30f))
+            setOnClickListener { onSelectPane?.invoke() }
+        }
+
+        statusDot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(AndroidColor.parseColor("#64748B"))
+            }
+            layoutParams = LayoutParams(context.dpPx(7f), context.dpPx(7f)).apply {
+                marginEnd = context.dpPx(6f)
+            }
+        }
+
+        titleView = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(AndroidColor.parseColor("#E2E8F0"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            text = "TAB ${tabIndex + 1} • Idle"
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dpPx(6f)
+            }
+        }
+
+        countPill = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(accentColor)
+            setPadding(context.dpPx(6f), context.dpPx(2f), context.dpPx(6f), context.dpPx(2f))
+            background = GradientDrawable().apply {
+                setColor(accentFillColor)
+                cornerRadius = context.dpPx(6f).toFloat()
+            }
+            text = "0"
+            layoutParams = LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = context.dpPx(5f)
+            }
+        }
+
+        toggleBtn = createActionChip(context, "Run", accentFillColor, accentColor) {
+            onSelectPane?.invoke()
+            onToggleRunPane?.invoke()
+        }
+        wipeBtn = createActionChip(
+            context,
+            "Wipe",
+            AndroidColor.parseColor("#162136"),
+            AndroidColor.parseColor("#93C5FD")
+        ) {
+            onSelectPane?.invoke()
+            onWipePane?.invoke()
+        }
+        focusBtn = createActionChip(
+            context,
+            "Zoom",
+            AndroidColor.parseColor("#162136"),
+            AndroidColor.parseColor("#CBD5E1")
+        ) {
+            onSelectPane?.invoke()
+            onToggleFocusPane?.invoke()
+        }
+
+        headerBar.addView(statusDot)
+        headerBar.addView(titleView)
+        headerBar.addView(countPill)
+        headerBar.addView(toggleBtn)
+        headerBar.addView(wipeBtn)
+        headerBar.addView(focusBtn)
+
+        val divider = View(context).apply {
+            setBackgroundColor(AndroidColor.parseColor("#1E293B"))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(1f))
+        }
+
+        webSlot = FrameLayout(context).apply {
+            setBackgroundColor(AndroidColor.parseColor("#030711"))
+            clipChildren = true
+            clipToPadding = true
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        addView(headerBar)
+        addView(divider)
+        addView(webSlot)
+    }
+
+    private fun createActionChip(
+        context: Context,
+        label: String,
+        bgColor: Int,
+        fgColor: Int,
+        onClick: () -> Unit
+    ): TextView = TextView(context).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setTextColor(fgColor)
+        setPadding(context.dpPx(7f), context.dpPx(3f), context.dpPx(7f), context.dpPx(3f))
+        minWidth = context.dpPx(36f)
+        background = GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = context.dpPx(6f).toFloat()
+        }
+        layoutParams = LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = context.dpPx(4f)
+        }
+        setOnClickListener { onClick() }
+    }
+
+    fun bindState(
+        tab: RunnerTabUiState,
+        isSelected: Boolean,
+        isSplitView: Boolean
+    ) {
+        val stepText = if (tab.isRunning) tab.currentStep.label else "Idle"
+        titleView.text = "T${tabIndex + 1} • $stepText"
+        countPill.text = "${tab.completedCount}"
+
+        (statusDot.background as? GradientDrawable)?.setColor(
+            when {
+                tab.isRunning -> accentColor
+                tab.lastError != null -> AndroidColor.parseColor("#F59E0B")
+                else -> AndroidColor.parseColor("#64748B")
+            }
+        )
+
+        val strokeColor = when {
+            tab.isRunning && isSelected -> accentColor
+            tab.isRunning -> ColorMix(accentColor, 0.72f)
+            isSelected -> ColorMix(accentColor, 0.55f)
+            else -> AndroidColor.parseColor("#1F2B3E")
+        }
+        borderDrawable.setStroke(
+            context.dpPx(if (tab.isRunning || isSelected) 1.5f else 1f),
+            strokeColor
+        )
+
+        toggleBtn.text = if (tab.isRunning) "Stop" else "Run"
+        (toggleBtn.background as? GradientDrawable)?.setColor(
+            if (tab.isRunning) AndroidColor.parseColor("#4C1D24") else accentFillColor
+        )
+        toggleBtn.setTextColor(
+            if (tab.isRunning) AndroidColor.parseColor("#FCA5A5") else accentColor
+        )
+
+        wipeBtn.isEnabled = !tab.isRunning
+        wipeBtn.alpha = if (tab.isRunning) 0.35f else 1f
+        focusBtn.text = if (isSplitView) "Zoom" else "Split"
+    }
+
+    private fun ColorMix(color: Int, alphaFraction: Float): Int {
+        val a = (255 * alphaFraction).roundToInt().coerceIn(0, 255)
+        return AndroidColor.argb(a, AndroidColor.red(color), AndroidColor.green(color), AndroidColor.blue(color))
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = !allowUserTouch
 }
 
@@ -122,8 +345,82 @@ private class DualWebViewHost(
     val root: FrameLayout,
     val containers: List<TabWebContainer>,
     val webViews: MutableList<WebView?>,
-    val epochs: MutableList<Int>
+    val epochs: MutableList<Int>,
+    var isSplitView: Boolean = true,
+    var safeIndex: Int = 0
 )
+
+private fun layoutDualContainers(
+    host: DualWebViewHost,
+    isSplitView: Boolean,
+    safeIndex: Int
+) {
+    host.isSplitView = isSplitView
+    host.safeIndex = safeIndex
+    val w = host.root.width
+    val h = host.root.height
+    if (w <= 0 || h <= 0) return
+
+    val density = host.root.resources.displayMetrics.density
+    val gapPx = (6f * density).roundToInt()
+    val wideThresholdPx = (600f * density).roundToInt()
+    val landscapeMinPx = (500f * density).roundToInt()
+    val isSideBySide = w >= wideThresholdPx || (w > h && w >= landscapeMinPx)
+
+    if (isSplitView) {
+        val first = host.containers.getOrNull(0) ?: return
+        val second = host.containers.getOrNull(1) ?: return
+        first.alpha = 1f
+        second.alpha = 1f
+        first.visibility = View.VISIBLE
+        second.visibility = View.VISIBLE
+        first.allowUserTouch = true
+        second.allowUserTouch = true
+
+        if (isSideBySide) {
+            val leftW = ((w - gapPx) / 2).coerceAtLeast(1)
+            val rightW = (w - leftW - gapPx).coerceAtLeast(1)
+            applyBoundsIfChanged(first, leftW, h, 0, 0)
+            applyBoundsIfChanged(second, rightW, h, leftW + gapPx, 0)
+        } else {
+            val topH = ((h - gapPx) / 2).coerceAtLeast(1)
+            val bottomH = (h - topH - gapPx).coerceAtLeast(1)
+            applyBoundsIfChanged(first, w, topH, 0, 0)
+            applyBoundsIfChanged(second, w, bottomH, 0, topH + gapPx)
+        }
+    } else {
+        host.containers.forEachIndexed { idx, container ->
+            val isSelected = idx == safeIndex
+            container.alpha = if (isSelected) 1f else 0f
+            container.visibility = View.VISIBLE
+            container.allowUserTouch = isSelected
+            applyBoundsIfChanged(container, w, h, 0, 0)
+        }
+        host.containers.getOrNull(safeIndex)?.bringToFront()
+    }
+}
+
+private fun applyBoundsIfChanged(
+    view: View,
+    targetW: Int,
+    targetH: Int,
+    targetLeft: Int,
+    targetTop: Int
+) {
+    val lp = (view.layoutParams as? FrameLayout.LayoutParams)
+        ?: FrameLayout.LayoutParams(targetW, targetH)
+    if (lp.width != targetW ||
+        lp.height != targetH ||
+        lp.leftMargin != targetLeft ||
+        lp.topMargin != targetTop
+    ) {
+        lp.width = targetW
+        lp.height = targetH
+        lp.leftMargin = targetLeft
+        lp.topMargin = targetTop
+        view.layoutParams = lp
+    }
+}
 
 @Composable
 fun RunnerScreen(
@@ -173,11 +470,21 @@ fun RunnerScreen(
 
     var passwordText by remember(savedPassword) { mutableStateOf(savedPassword) }
     var passwordVisible by remember { mutableStateOf(false) }
+    var isSplitView by remember { mutableStateOf(true) }
     var hudExpanded by remember { mutableStateOf(true) }
-    var logsExpanded by remember { mutableStateOf(true) }
+    var wasAnyRunning by remember { mutableStateOf(false) }
+    var logsExpanded by remember { mutableStateOf(false) }
     var showCountryPicker by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
     val logListState = rememberLazyListState()
+
+    // Auto-fold settings HUD when automation starts so both Split WebViews get full workspace height
+    LaunchedEffect(anyTabRunning) {
+        if (anyTabRunning && !wasAnyRunning) {
+            hudExpanded = false
+        }
+        wasAnyRunning = anyTabRunning
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "runner_status_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -191,8 +498,8 @@ fun RunnerScreen(
     )
 
     val activeLogs = activeTab.logs
-    val lastLogId = activeLogs.lastOrNull()?.id
-    LaunchedEffect(safeIndex, lastLogId, logsExpanded) {
+    val lastLog = activeLogs.lastOrNull()
+    LaunchedEffect(safeIndex, lastLog?.id, logsExpanded) {
         if (logsExpanded && activeLogs.isNotEmpty()) {
             logListState.scrollToItem(activeLogs.lastIndex)
         }
@@ -216,11 +523,11 @@ fun RunnerScreen(
                 config = telegramConfig,
                 hasJoined = hasJoinedTelegram,
                 onChannelOpened = onTelegramOpened,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 3.dp)
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 2.dp)
             )
         }
 
-        // Dual-Tab Switcher + Batch Runner Bar
+        // Dual-Tab Status Dock + 2x Run / Stop All
         val dockShape = RoundedCornerShape(16.dp)
         Row(
             modifier = Modifier
@@ -228,8 +535,8 @@ fun RunnerScreen(
                 .padding(
                     start = 10.dp,
                     end = 10.dp,
-                    top = if (telegramConfig.hasConfiguredChannel()) 2.dp else 8.dp,
-                    bottom = 4.dp
+                    top = if (telegramConfig.hasConfiguredChannel()) 2.dp else 6.dp,
+                    bottom = 3.dp
                 ),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -250,7 +557,7 @@ fun RunnerScreen(
                     val borderColor by animateColorAsState(
                         targetValue = when {
                             isSelected -> accent.copy(alpha = 0.85f)
-                            tab.isRunning -> accent.copy(alpha = 0.42f)
+                            tab.isRunning -> accent.copy(alpha = 0.48f)
                             else -> Color.Transparent
                         },
                         animationSpec = tween(220),
@@ -275,7 +582,7 @@ fun RunnerScreen(
                             )
                             .border(1.dp, borderColor, cardShape)
                             .clickable { onSelectTab(tab.tabIndex) }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                             .testTag("runner_tab_${tab.tabIndex + 1}")
                     ) {
                         Row(
@@ -306,7 +613,7 @@ fun RunnerScreen(
                                         text = tab.title,
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 12.5.sp
+                                            fontSize = 12.sp
                                         ),
                                         color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
@@ -340,8 +647,8 @@ fun RunnerScreen(
             val batchShape = RoundedCornerShape(14.dp)
             Button(
                 onClick = {
-                    if (bothTabsRunning || anyTabRunning) {
-                        if (bothTabsRunning) onStopAll() else onStartBoth(passwordText, selectedCountry)
+                    if (bothTabsRunning) {
+                        onStopAll()
                     } else {
                         onStartBoth(passwordText, selectedCountry)
                     }
@@ -373,14 +680,14 @@ fun RunnerScreen(
             }
         }
 
-        // Collapsible Active Tab Command Center HUD
-        val hudShape = RoundedCornerShape(18.dp)
+        // Collapsible Active Tab Command Center HUD + Split/Focus Toggle
+        val hudShape = RoundedCornerShape(16.dp)
         Surface(
             color = Color.Transparent,
             shape = hudShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 3.dp)
+                .padding(horizontal = 10.dp, vertical = 2.dp)
                 .clip(hudShape)
                 .background(
                     Brush.verticalGradient(
@@ -408,8 +715,8 @@ fun RunnerScreen(
                 )
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -418,7 +725,7 @@ fun RunnerScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Surface(
@@ -456,15 +763,15 @@ fun RunnerScreen(
                                 text = activeTab.currentStep.label,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontSize = 13.sp
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = activeTab.currentWebUrl.ifBlank { "about:blank" },
-                                style = MaterialTheme.typography.labelSmall,
+                                text = activeTab.currentWebUrl.ifBlank { "${selectedCountry.code} ${selectedCountry.dialCode} • Dual View Ready" },
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -476,6 +783,40 @@ fun RunnerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        // Split View / Focus Mode toggle
+                        Surface(
+                            color = if (isSplitView) EmeraldContainer.copy(alpha = 0.65f) else CyanContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (isSplitView) EmeraldPrimary.copy(alpha = 0.45f) else CyanTertiary.copy(alpha = 0.45f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { isSplitView = !isSplitView }
+                                .padding(horizontal = 8.dp)
+                                .testTag("toggle_split_view_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSplitView) Icons.Rounded.Splitscreen else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (isSplitView) "Split screen active, tap for focus view" else "Focus view active, tap for split screen",
+                                    tint = if (isSplitView) EmeraldBright else CyanBright,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isSplitView) "Split" else "Focus",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isSplitView) EmeraldBright else CyanBright
+                                )
+                            }
+                        }
+
                         if (!hudExpanded) {
                             IconButton(
                                 onClick = {
@@ -502,24 +843,7 @@ fun RunnerScreen(
                                     imageVector = Icons.Rounded.CleaningServices,
                                     contentDescription = "Wipe active tab cookies",
                                     tint = if (!activeTab.isRunning) CyanTertiary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        } else {
-                            Surface(
-                                color = tabContainerAccent.copy(alpha = 0.78f),
-                                shape = RoundedCornerShape(9.dp),
-                                modifier = Modifier.border(
-                                    1.dp,
-                                    tabAccent.copy(alpha = 0.4f),
-                                    RoundedCornerShape(9.dp)
-                                )
-                            ) {
-                                Text(
-                                    text = "Done: ${activeTab.completedCount}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = EmeraldOnContainer,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -745,51 +1069,27 @@ fun RunnerScreen(
             }
         }
 
-        // Embedded Dual-WebView Viewport (both WebViews stay mounted & active for true parallel tabs)
-        val viewportShape = RoundedCornerShape(16.dp)
+        // Simultaneous Dual-WebView Viewport (both WebViews visible together in Split View, or zoomed in Focus Mode)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-                .clip(viewportShape)
+                .padding(horizontal = 10.dp, vertical = 3.dp)
                 .clipToBounds()
-                .background(MidnightDeep)
-                .border(
-                    width = 1.dp,
-                    brush = if (activeTab.isRunning) {
-                        Brush.verticalGradient(
-                            listOf(
-                                tabAccent.copy(alpha = 0.65f),
-                                tabAccentBright.copy(alpha = 0.35f)
-                            )
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            listOf(
-                                MidnightOutline.copy(alpha = 0.75f),
-                                MidnightOutline.copy(alpha = 0.35f)
-                            )
-                        )
-                    },
-                    shape = viewportShape
-                )
         ) {
             AndroidView(
                 factory = { ctx ->
                     val root = FrameLayout(ctx).apply {
                         clipChildren = true
                         clipToPadding = true
-                        clipToOutline = true
-                        setBackgroundColor(AndroidColor.parseColor("#030711"))
+                        setBackgroundColor(AndroidColor.TRANSPARENT)
                     }
-                    val containers = List(2) {
-                        TabWebContainer(ctx).apply {
+                    val containers = List(2) { idx ->
+                        TabWebContainer(ctx, idx).apply {
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            setBackgroundColor(AndroidColor.parseColor("#030711"))
                             visibility = View.VISIBLE
                         }
                     }
@@ -802,25 +1102,38 @@ fun RunnerScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
-                        container.addView(wv)
+                        container.webSlot.addView(wv)
                         root.addView(container)
                         webViews[idx] = wv
                         onAttachWebView(idx, wv)
                     }
-                    val host = DualWebViewHost(root, containers, webViews, epochs)
+                    val host = DualWebViewHost(
+                        root = root,
+                        containers = containers,
+                        webViews = webViews,
+                        epochs = epochs,
+                        isSplitView = isSplitView,
+                        safeIndex = safeIndex
+                    )
+                    root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        root.post {
+                            layoutDualContainers(host, host.isSplitView, host.safeIndex)
+                        }
+                    }
                     hostHolder = host
                     root
                 },
                 update = { _ ->
                     val host = hostHolder ?: return@AndroidView
                     for (idx in host.containers.indices) {
+                        val container = host.containers[idx]
                         val targetEpoch = tabWebViewEpochs.getOrElse(idx) { 0 }
                         if (host.epochs[idx] != targetEpoch) {
                             host.epochs[idx] = targetEpoch
                             val oldWv = host.webViews[idx]
                             if (oldWv != null) {
                                 onDetachWebView(idx, oldWv)
-                                host.containers[idx].removeAllViews()
+                                container.webSlot.removeAllViews()
                                 oldWv.stopLoading()
                                 oldWv.destroy()
                             }
@@ -830,22 +1143,44 @@ fun RunnerScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                             }
-                            host.containers[idx].addView(freshWv)
+                            container.webSlot.addView(freshWv)
                             host.webViews[idx] = freshWv
                             onAttachWebView(idx, freshWv)
                         }
-                        val isSelected = idx == safeIndex
-                        host.containers[idx].allowUserTouch = isSelected
-                        host.containers[idx].alpha = if (isSelected) 1f else 0f
+
+                        val tab = tabStates.getOrNull(idx)
+                            ?: RunnerTabUiState(tabIndex = idx, title = "Tab ${idx + 1}")
+                        container.onSelectPane = { onSelectTab(idx) }
+                        container.onToggleRunPane = {
+                            if (tab.isRunning) {
+                                onStopTab(idx)
+                            } else {
+                                onStartTab(idx, passwordText, selectedCountry)
+                            }
+                        }
+                        container.onWipePane = { onWipeTab(idx) }
+                        container.onToggleFocusPane = {
+                            if (isSplitView) {
+                                onSelectTab(idx)
+                                isSplitView = false
+                            } else {
+                                isSplitView = true
+                            }
+                        }
+                        container.bindState(
+                            tab = tab,
+                            isSelected = idx == safeIndex,
+                            isSplitView = isSplitView
+                        )
                     }
-                    host.containers.getOrNull(safeIndex)?.bringToFront()
+                    layoutDualContainers(host, isSplitView, safeIndex)
                 },
                 onRelease = { _ ->
                     hostHolder?.let { host ->
                         host.webViews.forEachIndexed { idx, wv ->
                             if (wv != null) {
                                 onDetachWebView(idx, wv)
-                                host.containers[idx].removeAllViews()
+                                host.containers[idx].webSlot.removeAllViews()
                                 wv.stopLoading()
                                 wv.destroy()
                             }
@@ -860,7 +1195,7 @@ fun RunnerScreen(
             )
         }
 
-        // Per-Tab Live Terminal Log Drawer
+        // Compact Per-Tab Live Terminal Log Drawer (shows latest line inline even when collapsed)
         Surface(
             color = MidnightSurface,
             tonalElevation = 0.dp,
@@ -871,7 +1206,7 @@ fun RunnerScreen(
                     thickness = 1.dp,
                     color = MidnightOutline.copy(alpha = 0.55f)
                 )
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -879,16 +1214,17 @@ fun RunnerScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Terminal,
                                 contentDescription = null,
                                 tint = tabAccentBright,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "TAB ${safeIndex + 1} LIVE LOG",
+                                text = "T${safeIndex + 1} LOG",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = tabAccentBright
                             )
@@ -900,7 +1236,17 @@ fun RunnerScreen(
                                     text = "${activeLogs.size}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = tabAccentBright,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            if (!logsExpanded && lastLog != null) {
+                                Text(
+                                    text = lastLog.message,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lastLog.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -936,8 +1282,8 @@ fun RunnerScreen(
                             state = logListState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(98.dp)
-                                .padding(bottom = 6.dp)
+                                .height(84.dp)
+                                .padding(bottom = 5.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MidnightDeep)
                                 .border(
@@ -945,13 +1291,13 @@ fun RunnerScreen(
                                     color = MidnightOutline.copy(alpha = 0.5f),
                                     shape = RoundedCornerShape(12.dp)
                                 )
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             if (activeLogs.isEmpty()) {
                                 item {
                                     Text(
-                                        text = "Tab ${safeIndex + 1} ready. Start this tab or tap 2x Run to automate both tabs.",
+                                        text = "Tab ${safeIndex + 1} ready. Start this tab or tap 2x Run to watch both tabs live.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

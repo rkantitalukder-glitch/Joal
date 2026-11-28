@@ -418,7 +418,7 @@ class MainViewModel(
         dualStartJob = viewModelScope.launch {
             if (!_tabStates.value[0].isRunning) {
                 startTab(0, cleanPwd, country)
-                delay(700L)
+                delay(450L)
             }
             if (!_tabStates.value[1].isRunning) {
                 startTab(1, cleanPwd, country)

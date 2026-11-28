@@ -596,7 +596,7 @@ class WebViewAutomationEngine(
             wv.evaluateJavascript("try{window.onbeforeunload=null;}catch(e){}", null)
             wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
         }
-        delay(90)
+        delay(65)
         val deadline = System.currentTimeMillis() + 28_000L
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
@@ -628,20 +628,20 @@ class WebViewAutomationEngine(
                 val elapsed = System.currentTimeMillis() - startMs
                 val pathMatched = targetPathSeg.isBlank() ||
                     currentUrl.contains(targetPathSeg) ||
-                    (elapsed > 1500L && !isPageLoading) ||
-                    elapsed > 4000L
+                    (elapsed > 1100L && !isPageLoading) ||
+                    elapsed > 3200L
                 if (!isStandby && hostMatched && pathMatched && hasContent &&
                     (ready ||
-                        (interactive && elapsed > 1200L) ||
-                        (hasInteractive && elapsed > 1500L) ||
-                        (!isPageLoading && elapsed > 1500L) ||
-                        elapsed > 4500L)
+                        (interactive && elapsed > 900L) ||
+                        (hasInteractive && elapsed > 1000L) ||
+                        (!isPageLoading && elapsed > 1100L) ||
+                        elapsed > 3600L)
                 ) {
                     isPageLoading = false
                     break
                 }
             }
-            delay(95)
+            delay(75)
         }
         waitTick(settleMs)
         return getWebViewUrl()
@@ -780,7 +780,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            val pollGap = if (isPageLoading) 240L else 180L
+            val pollGap = if (isPageLoading) 160L else 110L
             waitTick(rem.coerceAtMost(pollGap))
         }
         return null
@@ -922,7 +922,7 @@ class WebViewAutomationEngine(
                         try {
                           var pst = window.getComputedStyle(p);
                           var pr = p.getBoundingClientRect();
-                          if ((pst.cursor === 'pointer' || d === 0) && isVisible(p) && isEnabled(p) && pr.width >= 20 && pr.height >= 16 && pr.width <= window.innerWidth * 0.99 && pr.height <= window.innerHeight * 0.40) {
+                          if ((pst.cursor === 'pointer' || d === 0) && isVisible(p) && isEnabled(p) && pr.width >= 20 && pr.height >= 16 && pr.width <= window.innerWidth * 0.99 && pr.height <= Math.max(window.innerHeight * 0.58, 160)) {
                             el = p;
                             break;
                           }
@@ -976,7 +976,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(160L))
+            waitTick(rem.coerceAtMost(110L))
         }
         throw IllegalStateException(lastError)
     }
@@ -1713,7 +1713,7 @@ class WebViewAutomationEngine(
             wv.dispatchTouchEvent(down)
             down.recycle()
         }
-        delay(55)
+        delay(40)
         withContext(Dispatchers.Main) {
             val upTime = SystemClock.uptimeMillis()
             val props = arrayOf(
@@ -2903,7 +2903,7 @@ class WebViewAutomationEngine(
                     checkNotStopped()
                     onStepChanged(step)
                     executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
-                    waitTick(110L)
+                    waitTick(45L)
                 }
                 consecutiveRateLimits = 0
             } catch (e: CancellationException) {
@@ -2912,11 +2912,11 @@ class WebViewAutomationEngine(
                 return
             } catch (e: PasswordHideResetException) {
                 onLog("Password hidden on DOB page; cookies wiped, restarting with fresh TempMail...", false)
-                waitTick(900L)
+                waitTick(350L)
             } catch (e: AccessDeniedResetException) {
                 onLog("Access Denied detected — wiping WebView session and reloading Meta...", true)
                 wipeSessionAndCookies { msg -> onLog(msg, false) }
-                waitTick(600L)
+                waitTick(300L)
             } catch (e: Throwable) {
                 val msg = e.message ?: "Unexpected automation error"
                 onLog("Failed after 5 attempts [${ctx.country.code}]: $msg — wiping cookies & restarting...", true)
@@ -3033,7 +3033,7 @@ class WebViewAutomationEngine(
             AutomationStep.OPEN_META -> {
                 wipeSessionAndCookies()
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
-                navigateAndWait("https://www.meta.ai/", 600L)
+                navigateAndWait("https://www.meta.ai/", 240L)
                 val ready = waitForElement(
                     listOf(
                         "Log in", "Login", "Sign in", "লগ ইন", "সাইন ইন",
@@ -3049,7 +3049,7 @@ class WebViewAutomationEngine(
                     ),
                     LONG_POLL_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
-                waitTick(180L)
+                waitTick(80L)
                 onLog("Loaded meta.ai ($ready ready).", false)
             }
 
@@ -3217,8 +3217,8 @@ class WebViewAutomationEngine(
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
                                 onLog("Tapped Login ($usedText) [try $tapAttempt/6].", false)
-                                waitTick(650L)
-                                if (waitForElement(nextTargets, 1100L) != null) {
+                                waitTick(420L)
+                                if (waitForElement(nextTargets, 850L) != null) {
                                     opened = true
                                     break
                                 }
@@ -3260,8 +3260,8 @@ class WebViewAutomationEngine(
                             resolvedHref = clickRes.optString("href")
                             usedText = clickRes.optString("text").ifBlank { "Log in" }
                             onLog("Clicked Login ($usedText) [try $tapAttempt/6].", false)
-                            waitTick(450L)
-                            if (waitForElement(nextTargets, 950L) != null) {
+                            waitTick(280L)
+                            if (waitForElement(nextTargets, 750L) != null) {
                                 opened = true
                                 break
                             }
@@ -3699,7 +3699,7 @@ class WebViewAutomationEngine(
         when (step) {
             AutomationStep.OPEN_MUSE -> {
                 onLog("Opening https://muse.ai/#weblink ...", false)
-                navigateAndWait("https://muse.ai/#weblink", 550L)
+                navigateAndWait("https://muse.ai/#weblink", 260L)
                 waitForElement(
                     listOf("Mobile number or email", "Log in or create an account", "Continue", "Log in", "Get started") +
                         EMAIL_INPUT_SELECTORS + MUSE_OTP_ONLY_TARGETS + MUSE_WAITLIST_TARGETS,
@@ -5047,7 +5047,7 @@ class WebViewAutomationEngine(
 
             AutomationStep.CLEAR_AND_NEXT -> {
                 wipeSessionAndCookies { m -> onLog(m, false) }
-                val cooldown = Random.nextLong(1500L, 2500L)
+                val cooldown = Random.nextLong(650L, 1150L)
                 onLog("Cycle finished. Cooling down ${cooldown / 1000}s before next run...", false)
                 waitTick(cooldown)
             }

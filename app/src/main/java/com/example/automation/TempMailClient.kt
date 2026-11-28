@@ -41,7 +41,7 @@ class TempMailClient(
             "any.pink",
             "merepost.com"
         )
-        private const val DEFAULT_POLL_INTERVAL_MS = 1400L
+        private const val DEFAULT_POLL_INTERVAL_MS = 950L
         private const val MAX_RETRIES = 3
         private val CONTEXTUAL_CODE_REGEX = Regex(
             "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6})\\b",
@@ -330,7 +330,7 @@ class TempMailClient(
 
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0L) break
-            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(350).toLong()
+            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(250).toLong()
             if (!interruptibleSleep(min(interval, remaining), isAborted)) {
                 return null
             }
