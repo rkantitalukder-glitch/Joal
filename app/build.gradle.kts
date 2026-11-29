@@ -77,6 +77,9 @@ android {
       useLegacyPackaging = false
     }
   }
+  androidResources {
+    noCompress += listOf("onnx", "ort", "tflite")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -133,6 +136,9 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
+  implementation(libs.onnxruntime.android)
+  implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.image.labeling)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

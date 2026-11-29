@@ -310,7 +310,7 @@ class MainViewModel(
 
     override fun onCleared() {
         batchStartJob?.cancel()
-        engines.forEach { it.requestStop() }
+        engines.forEach { it.dispose() }
         tabJobs.forEach { it?.cancel() }
         super.onCleared()
     }

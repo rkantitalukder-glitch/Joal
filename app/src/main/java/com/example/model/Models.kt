@@ -213,6 +213,7 @@ enum class AutomationStep(val key: String, val label: String) {
     FILL_MUSE_EMAIL("fill_muse_email", "Filling Muse email"),
     CLICK_CONTINUE_MUSE("click_continue_muse", "Submitting Muse email"),
     FILL_MUSE_CODE("fill_muse_code", "Polling & verifying OTP"),
+    MUSE_HUMAN_CHECKPOINT("muse_human_checkpoint", "Verifying human & selfie check"),
     WAITLIST_CHECK("waitlist_check", "Checking Muse waitlist"),
     OPEN_2FA_URL("open_2fa_url", "Opening Accounts Center 2FA"),
     CLICK_GET_STARTED("click_get_started", "Starting 2FA setup"),
