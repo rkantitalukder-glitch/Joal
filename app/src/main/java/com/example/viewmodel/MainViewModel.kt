@@ -72,7 +72,13 @@ class MainViewModel(
             tempMailClient = sharedTempMailClient,
             profileName = "autotask_tab_${idx + 1}",
             allowSharedCookieWipe = {
-                _tabStates.value.withIndex().none { (otherIdx, st) -> otherIdx != idx && st.isRunning }
+                _tabStates.value.withIndex().none { (otherIdx, st) ->
+                    otherIdx != idx &&
+                        st.isRunning &&
+                        st.currentStep != AutomationStep.OPEN_META &&
+                        st.currentStep != AutomationStep.STARTING &&
+                        st.currentStep != AutomationStep.CLEAR_AND_NEXT
+                }
             }
         )
     }
@@ -229,7 +235,7 @@ class MainViewModel(
                 if (!_tabStates.value[idx].isRunning) {
                     startTab(idx, cleanPwd, country)
                     if (idx < engines.lastIndex) {
-                        delay(700L)
+                        delay(1050L)
                     }
                 }
             }
