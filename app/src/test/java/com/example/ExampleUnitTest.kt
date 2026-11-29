@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.automation.CaptchaSolverEngine
+import com.example.automation.DeviceProfileCatalog
 import com.example.automation.NormalizedBox
 import com.example.automation.TotpGenerator
 import com.example.model.AutomationStep
@@ -9,6 +10,7 @@ import com.example.model.RunnerTabUiState
 import com.example.model.TelegramChannelConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,5 +85,44 @@ class ExampleUnitTest {
         val cpIdx = steps.indexOf(AutomationStep.MUSE_HUMAN_CHECKPOINT)
         val waitIdx = steps.indexOf(AutomationStep.WAITLIST_CHECK)
         assertTrue(otpIdx >= 0 && cpIdx == otpIdx + 1 && waitIdx == cpIdx + 1)
+    }
+
+    @Test
+    fun `device catalog assigns disjoint rotating device profiles across all 4 tabs`() {
+        for (rot in 0..10) {
+            val profilesAtRot = (0..3).map { tab -> DeviceProfileCatalog.profileFor(tab, rot) }
+            assertEquals(4, profilesAtRot.map { it.id }.toSet().size)
+            assertEquals(4, profilesAtRot.map { it.model }.toSet().size)
+        }
+        val tab0Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(0, rot).id }.toSet()
+        val tab1Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(1, rot).id }.toSet()
+        val tab2Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(2, rot).id }.toSet()
+        val tab3Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(3, rot).id }.toSet()
+        assertEquals(6, tab0Pool.size)
+        assertEquals(6, tab1Pool.size)
+        assertEquals(6, tab2Pool.size)
+        assertEquals(6, tab3Pool.size)
+        assertTrue((tab0Pool intersect tab1Pool).isEmpty())
+        assertTrue((tab2Pool intersect tab3Pool).isEmpty())
+        assertNotEquals(DeviceProfileCatalog.profileFor(0, 0).id, DeviceProfileCatalog.profileFor(0, 1).id)
+    }
+
+    @Test
+    fun `chrome version parsing and stealth ua generation omit webview marker`() {
+        val rawWvUa = "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
+        val (fullVer, majorVer) = DeviceProfileCatalog.parseChromeVersionFromUa(rawWvUa)
+        assertEquals("134.0.6998.135", fullVer)
+        assertEquals("134", majorVer)
+
+        val profile = DeviceProfileCatalog.profileFor(0, 0)
+        val ua = profile.buildUserAgent(fullVer)
+        assertFalse(ua.contains("; wv"))
+        assertTrue(ua.contains(profile.model))
+        assertTrue(ua.contains("Chrome/134.0.6998.135"))
+
+        val stealthJs = profile.buildDocumentStartStealthJs(fullVer, majorVer, sessionSeed = 4242)
+        assertTrue(stealthJs.contains(profile.model))
+        assertTrue(stealthJs.contains(profile.glRenderer))
+        assertTrue(stealthJs.contains("userAgentData"))
     }
 }

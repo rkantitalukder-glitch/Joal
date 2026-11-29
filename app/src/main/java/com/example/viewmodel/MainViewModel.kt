@@ -79,7 +79,8 @@ class MainViewModel(
                         st.currentStep != AutomationStep.STARTING &&
                         st.currentStep != AutomationStep.CLEAR_AND_NEXT
                 }
-            }
+            },
+            onRequestWebViewRebuild = { requestWebViewRebuild(idx) }
         )
     }
 
@@ -126,6 +127,12 @@ class MainViewModel(
         engines.forEach { it.setGridCompactMode(compact) }
     }
 
+    private fun requestWebViewRebuild(tabIndex: Int) {
+        _tabWebViewEpochs.update { list ->
+            list.mapIndexed { idx, epoch -> if (idx == tabIndex) epoch + 1 else epoch }
+        }
+    }
+
     fun attachWebView(tabIndex: Int, webView: WebView) {
         val engine = engines.getOrNull(tabIndex) ?: return
         engine.attachWebView(
@@ -135,9 +142,7 @@ class MainViewModel(
             },
             onRendererGone = {
                 appendTabLog(tabIndex, "WebView renderer restarted by OS; recovering cleanly...", isError = true)
-                _tabWebViewEpochs.update { list ->
-                    list.mapIndexed { idx, epoch -> if (idx == tabIndex) epoch + 1 else epoch }
-                }
+                requestWebViewRebuild(tabIndex)
             }
         )
         updateTab(tabIndex) { it.copy(isIsolatedProfile = engine.isProfileIsolated()) }
@@ -180,7 +185,7 @@ class MainViewModel(
         val isolationLabel = if (engine.isProfileIsolated()) "isolated profile" else "shared session"
         appendTabLog(
             tabIndex,
-            "Tab ${tabIndex + 1} started (${country.displayName} ${country.dialCode}, $isolationLabel).",
+            "Tab ${tabIndex + 1} started [${engine.currentDeviceLabel()}] (${country.displayName} ${country.dialCode}, $isolationLabel).",
             isError = false
         )
 

@@ -33,6 +33,7 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -60,7 +61,8 @@ import kotlin.random.Random
 class WebViewAutomationEngine(
     private val tempMailClient: TempMailClient,
     private val profileName: String? = null,
-    private val allowSharedCookieWipe: () -> Boolean = { true }
+    private val allowSharedCookieWipe: () -> Boolean = { true },
+    private val onRequestWebViewRebuild: (() -> Unit)? = null
 ) {
     @Volatile
     private var webView: WebView? = null
@@ -108,6 +110,9 @@ class WebViewAutomationEngine(
     private var stealthRegisteredWebView: WebView? = null
 
     @Volatile
+    private var stealthScriptHandler: ScriptHandler? = null
+
+    @Volatile
     private var consecutiveAccessDenied = 0
 
     @Volatile
@@ -115,7 +120,41 @@ class WebViewAutomationEngine(
 
     private val tabNumber: Int = profileName?.lastOrNull()?.digitToIntOrNull()?.coerceIn(1, 4) ?: 1
 
+    @Volatile
+    private var deviceRotationCount = 0
+
+    @Volatile
+    private var activeDeviceProfile: SimulatedDeviceProfile = DeviceProfileCatalog.profileFor(tabNumber - 1, 0)
+
+    @Volatile
+    private var sessionSeed: Int = Random.nextInt(1, 30_000)
+
+    @Volatile
+    private var profileGeneration = 0
+
+    @Volatile
+    private var activeProfileName: String? = null
+
+    @Volatile
+    private var pendingDeleteProfileName: String? = null
+
+    @Volatile
+    private var intentionalRebuildInProgress = false
+
+    @Volatile
+    private var cachedChromeVersions: Pair<String, String>? = null
+
     private var onRendererGoneCallback: (() -> Unit)? = null
+
+    fun currentDeviceLabel(): String =
+        "${activeDeviceProfile.id} (${activeDeviceProfile.model}, A${activeDeviceProfile.androidVersion})"
+
+    private fun getChromeVersions(context: Context): Pair<String, String> {
+        cachedChromeVersions?.let { return it }
+        return DeviceProfileCatalog.extractChromeVersion(context).also {
+            cachedChromeVersions = it
+        }
+    }
 
     private data class CycleContext(
         var email: String = "",
@@ -152,27 +191,6 @@ class WebViewAutomationEngine(
         private const val MAIL_POLL_MS = 35_000L
         private const val CODE_TIMEOUT_MS = 120_000L
         private const val PASSWORD_HIDE_WAIT_MS = 4000L
-
-        private const val STEALTH_DOCUMENT_START_JS = """
-            (function() {
-              try {
-                Object.defineProperty(navigator, 'webdriver', { get: function() { return undefined; }, configurable: true });
-              } catch(e) {}
-              try {
-                if (!window.chrome) {
-                  Object.defineProperty(window, 'chrome', {
-                    value: { runtime: {}, app: { isInstalled: false } },
-                    configurable: true
-                  });
-                }
-              } catch(e) {}
-              try {
-                if (!navigator.languages || navigator.languages.length === 0) {
-                  Object.defineProperty(navigator, 'languages', { get: function() { return ['en-US', 'en']; }, configurable: true });
-                }
-              } catch(e) {}
-            })();
-        """
 
         private val FIRST_NAMES = listOf(
             "Liam", "Noah", "Ethan", "Mason", "Logan", "Lucas", "Oliver", "Elijah",
@@ -329,21 +347,32 @@ class WebViewAutomationEngine(
         onUrlChanged: (String) -> Unit = {},
         onRendererGone: () -> Unit = {}
     ) {
-        val wasRecovering = rendererGone || (!isStopped && lastTargetUrl.isNotBlank())
+        val wasRecovering = rendererGone || intentionalRebuildInProgress || (!isStopped && lastTargetUrl.isNotBlank())
         webView = wv
         rendererGone = false
         lastMainFrameError = null
         onRendererGoneCallback = onRendererGone
         ensureBundledSelfieFile(wv.context)
 
-        val targetProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
+        val baseProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
+        val targetProfile = baseProfile?.let { "${it}_g$profileGeneration" }
         if (targetProfile != null &&
             runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
         ) {
             runCatching {
+                val prevProfile = activeProfileName
                 WebViewCompat.setProfile(wv, targetProfile)
-                tabProfile = ProfileStore.getInstance().getOrCreateProfile(targetProfile)
+                tabProfile = runCatching { WebViewCompat.getProfile(wv) }.getOrNull()
+                    ?: ProfileStore.getInstance().getOrCreateProfile(targetProfile)
+                activeProfileName = targetProfile
                 multiProfileActive = true
+                val toDelete = pendingDeleteProfileName ?: prevProfile?.takeIf { it != targetProfile }
+                pendingDeleteProfileName = null
+                if (!toDelete.isNullOrBlank() && toDelete != targetProfile) {
+                    wv.postDelayed({
+                        runCatching { ProfileStore.getInstance().deleteProfile(toDelete) }
+                    }, 900L)
+                }
             }.onFailure {
                 tabProfile = null
                 multiProfileActive = false
@@ -390,7 +419,14 @@ class WebViewAutomationEngine(
             runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
         ) {
             runCatching {
-                WebViewCompat.addDocumentStartJavaScript(wv, STEALTH_DOCUMENT_START_JS, setOf("*"))
+                stealthScriptHandler?.remove()
+                val (chromeFull, chromeMajor) = getChromeVersions(wv.context)
+                val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(
+                    chromeFullVersion = chromeFull,
+                    chromeMajorVersion = chromeMajor,
+                    sessionSeed = sessionSeed
+                )
+                stealthScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, stealthJs, setOf("*"))
                 stealthRegisteredWebView = wv
             }
         }
@@ -476,13 +512,18 @@ class WebViewAutomationEngine(
                 val mainWv = view ?: return false
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 val tempWv = WebView(mainWv.context).apply {
-                    val activeProfName = tabProfile?.name ?: profileName?.trim()?.takeIf { it.isNotEmpty() }
+                    val activeProfName = activeProfileName ?: tabProfile?.name ?: profileName?.trim()?.takeIf { it.isNotEmpty() }
                     if (multiProfileActive && activeProfName != null) {
                         runCatching { WebViewCompat.setProfile(this, activeProfName) }
                     }
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.userAgentString = buildCleanMobileUserAgent(mainWv.context)
+                    if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST) }.getOrDefault(false)) {
+                        runCatching {
+                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                        }
+                    }
                     activeCookieManager().setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
                         private var redirected = false
@@ -576,6 +617,10 @@ class WebViewAutomationEngine(
                 if (webView === view) {
                     webView = null
                 }
+                if (stealthRegisteredWebView === view) {
+                    stealthRegisteredWebView = null
+                    stealthScriptHandler = null
+                }
                 onRendererGoneCallback?.invoke()
                 return true
             }
@@ -595,6 +640,11 @@ class WebViewAutomationEngine(
     fun detachWebView(wv: WebView) {
         if (webView === wv) {
             webView = null
+        }
+        if (stealthRegisteredWebView === wv) {
+            runCatching { stealthScriptHandler?.remove() }
+            stealthScriptHandler = null
+            stealthRegisteredWebView = null
         }
     }
 
@@ -630,14 +680,16 @@ class WebViewAutomationEngine(
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
             val wv = webView
-            if (wv != null && !rendererGone) {
+            if (!intentionalRebuildInProgress && wv != null && !rendererGone) {
                 if (waitedForRecovery) {
                     throw RendererRecoveredException("WebView reattached cleanly")
                 }
                 return wv
             }
-            waitedForRecovery = true
-            delay(90L)
+            if (!intentionalRebuildInProgress) {
+                waitedForRecovery = true
+            }
+            delay(80L)
         }
         throw IllegalStateException("WebView is not mounted")
     }
@@ -703,21 +755,58 @@ class WebViewAutomationEngine(
     }
 
     private fun buildCleanMobileUserAgent(context: Context): String {
-        val rawDefault = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
-        if (rawDefault.isNotBlank()) {
-            val cleaned = rawDefault
-                .replace("; wv)", ")")
-                .replace("; wv;", ";")
-                .replace(Regex("\\s*Version/\\d+\\.\\d+"), "")
-                .replace(Regex("\\s{2,}"), " ")
-                .trim()
-            if (cleaned.contains("Chrome/")) {
-                return cleaned
+        val (chromeFull, _) = getChromeVersions(context)
+        return activeDeviceProfile.buildUserAgent(chromeFull)
+    }
+
+    private suspend fun rotateDeviceAndRebuildWebView(onLog: (String, Boolean) -> Unit) {
+        checkNotStopped()
+        deviceRotationCount++
+        activeDeviceProfile = DeviceProfileCatalog.profileFor(tabNumber - 1, deviceRotationCount)
+        sessionSeed = Random.nextInt(1, 30_000)
+        if (!activeProfileName.isNullOrBlank()) {
+            pendingDeleteProfileName = activeProfileName
+        }
+        profileGeneration++
+        val label = currentDeviceLabel()
+        val rebuildCb = onRequestWebViewRebuild
+        if (rebuildCb != null) {
+            val oldWv = webView
+            intentionalRebuildInProgress = true
+            try {
+                withContext(Dispatchers.Main) {
+                    rebuildCb.invoke()
+                }
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    checkNotStopped()
+                    val cur = webView
+                    if (cur != null && cur !== oldWv && !rendererGone) {
+                        break
+                    }
+                    delay(50L)
+                }
+            } finally {
+                intentionalRebuildInProgress = false
+            }
+        } else {
+            val curWv = webView
+            if (curWv != null) {
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        curWv.settings.userAgentString = buildCleanMobileUserAgent(curWv.context)
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                            stealthScriptHandler?.remove()
+                            val (chromeFull, chromeMajor) = getChromeVersions(curWv.context)
+                            val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(chromeFull, chromeMajor, sessionSeed)
+                            stealthScriptHandler = WebViewCompat.addDocumentStartJavaScript(curWv, stealthJs, setOf("*"))
+                            stealthRegisteredWebView = curWv
+                        }
+                    }
+                }
             }
         }
-        val androidVer = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "14"
-        val deviceModel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Pixel 8"
-        return "Mozilla/5.0 (Linux; Android $androidVer; $deviceModel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        onLog("Device rotated to $label with fresh browser profile.", false)
     }
 
     suspend fun wipeSessionAndCookies(
@@ -957,7 +1046,7 @@ class WebViewAutomationEngine(
                   var href = (window.location.href || '').toLowerCase();
                   var hasInteractive = !!document.querySelector('a[href], button, input, [role="button"]');
                   var hasSpinner = !!document.querySelector('[role="progressbar"], [aria-busy="true"]');
-                  var hasAccessDenied = lower.includes('you are not allowed to access this page at this time') || lower.includes('not allowed to access this page');
+                  var hasAccessDenied = lower.includes('you are not allowed to access this page at this time') || lower.includes('not allowed to access this page') || (lower.includes('access denied') && txt.length < 320);
                   var hasRateLimit = lower.includes('too many requests') || lower.includes("you're temporarily blocked") || lower.includes('temporarily blocked');
                   return JSON.stringify({
                     ready: document.readyState === 'complete',
@@ -1071,7 +1160,7 @@ class WebViewAutomationEngine(
                 (function() {
                   var targetList = $targetsJson;
                   var bodyLower = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
-                  if (bodyLower.includes('you are not allowed to access this page at this time')) return '__META_ACCESS_DENIED__';
+                  if (bodyLower.includes('you are not allowed to access this page at this time') || bodyLower.includes('not allowed to access this page') || (bodyLower.includes('access denied') && bodyLower.length < 320)) return '__META_ACCESS_DENIED__';
                   var roots = [document];
                   try {
                     var maybeHost = document.querySelectorAll('*');
@@ -3535,16 +3624,17 @@ class WebViewAutomationEngine(
                     waitTick(250L)
                 } catch (e: AccessDeniedResetException) {
                     consecutiveAccessDenied++
-                    runCatching { clickElement(listOf("OK", "Ok"), 500L) }
+                    runCatching { clickElement(listOf("OK", "Ok"), 400L) }
                     val forceWipe = allowSharedCookieWipe() || consecutiveAccessDenied >= 2
-                    val cooldownMs = (1200L * consecutiveAccessDenied).coerceAtMost(7500L) +
-                        (tabNumber - 1) * 550L +
-                        Random.nextLong(200L, 650L)
+                    val cooldownMs = (1400L * consecutiveAccessDenied).coerceAtMost(8500L) +
+                        (tabNumber - 1) * 750L +
+                        Random.nextLong(250L, 750L)
                     onLog(
-                        "Access Denied (#$consecutiveAccessDenied) — wiping cookies & cooling down ${cooldownMs / 1000.0}s...",
+                        "Access Denied (#$consecutiveAccessDenied on ${activeDeviceProfile.id}) — wiping session, rotating device & cooling ${cooldownMs / 1000.0}s...",
                         true
                     )
                     wipeSessionAndCookies(loadStandbyAfterWipe = false, forceCookieWipe = forceWipe) { msg -> onLog(msg, false) }
+                    rotateDeviceAndRebuildWebView(onLog)
                     cycleAlreadyWiped = true
                     waitTick(cooldownMs)
                 } catch (e: Throwable) {
@@ -3682,8 +3772,14 @@ class WebViewAutomationEngine(
                     wipeSessionAndCookies(loadStandbyAfterWipe = false)
                 }
                 cycleAlreadyWiped = false
-                onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
-                navigateAndWait("https://www.meta.ai/", 140L)
+                if (consecutiveAccessDenied >= 1) {
+                    onLog("[${activeDeviceProfile.id}] Warming Meta session before meta.ai...", false)
+                    navigateAndWait("https://www.meta.com/", 220L)
+                    waitTick(350L)
+                }
+                val entryUrl = if (consecutiveAccessDenied % 2 == 1) "https://meta.ai/" else "https://www.meta.ai/"
+                onLog("[${activeDeviceProfile.id}] Opening $entryUrl...", false)
+                navigateAndWait(entryUrl, 160L)
                 val (limited, reason) = detectRateLimitOrBlock()
                 if (limited) throw IllegalStateException("Rate limit detected ($reason)")
                 val ready = waitForElement(
@@ -6381,6 +6477,7 @@ class WebViewAutomationEngine(
 
             AutomationStep.CLEAR_AND_NEXT -> {
                 wipeSessionAndCookies(loadStandbyAfterWipe = false) { m -> onLog(m, false) }
+                rotateDeviceAndRebuildWebView(onLog)
                 cycleAlreadyWiped = true
                 val cooldown = Random.nextLong(350L, 650L)
                 onLog("Cycle finished. Cooling down ${cooldown}ms before next run...", false)
