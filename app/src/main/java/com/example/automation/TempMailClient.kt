@@ -60,6 +60,7 @@ class TempMailClient(
 
     private val random = SecureRandom()
     private val usedEmailsInSession = LinkedHashSet<String>()
+    private val stateLock = Any()
     private var emailNonce = 0
     private var domainCursor = -1
 
@@ -67,9 +68,12 @@ class TempMailClient(
         val letters = "abcdefghijklmnopqrstuvwxyz"
         val digits = "0123456789"
         val all = letters + digits
-        emailNonce = (emailNonce + 1) % 1679616
+        val nonce = synchronized(stateLock) {
+            emailNonce = (emailNonce + 1) % 1679616
+            emailNonce
+        }
         val timePart = System.currentTimeMillis().toString(36).takeLast(4)
-        val noncePart = emailNonce.toString(36).padStart(2, '0')
+        val noncePart = nonce.toString(36).padStart(2, '0')
         return buildString {
             append("meta")
             append(letters[random.nextInt(letters.length)])
@@ -178,23 +182,28 @@ class TempMailClient(
     }
 
     suspend fun generateRandomEmail(isAborted: () -> Boolean = { false }): TempMailSession {
-        domainCursor = if (domainCursor < 0) {
-            random.nextInt(DOMAINS.size)
-        } else {
-            (domainCursor + 1 + random.nextInt(DOMAINS.size - 1)) % DOMAINS.size
+        val startCursor = synchronized(stateLock) {
+            domainCursor = if (domainCursor < 0) {
+                random.nextInt(DOMAINS.size)
+            } else {
+                (domainCursor + 1 + random.nextInt(DOMAINS.size - 1)) % DOMAINS.size
+            }
+            domainCursor
         }
 
         var lastError: Throwable? = null
         for (i in DOMAINS.indices) {
             if (isAborted()) throw CancellationException("Aborted")
-            val domain = DOMAINS[(domainCursor + i) % DOMAINS.size]
-            var username = createRandomUsername()
-            var email = "$username@$domain"
-            var guard = 0
-            while (usedEmailsInSession.contains(email.lowercase()) && guard < 10) {
-                username = createRandomUsername()
-                email = "$username@$domain"
-                guard++
+            val domain = DOMAINS[(startCursor + i) % DOMAINS.size]
+            var email = synchronized(stateLock) {
+                var candidate = "${createRandomUsername()}@$domain"
+                var guard = 0
+                while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
+                    candidate = "${createRandomUsername()}@$domain"
+                    guard++
+                }
+                usedEmailsInSession.add(candidate.lowercase())
+                candidate
             }
             val token = ""
             try {
@@ -213,7 +222,6 @@ class TempMailClient(
                 if (existingMails.isNotEmpty() && i < 4) {
                     continue
                 }
-                usedEmailsInSession.add(email.lowercase())
                 return TempMailSession(email = email, token = token, hiddenEmail = "")
             } catch (e: CancellationException) {
                 throw e

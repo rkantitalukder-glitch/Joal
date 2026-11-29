@@ -164,13 +164,15 @@ private class TabWebContainer(
 
     init {
         orientation = VERTICAL
-        clipToOutline = true
+        clipToOutline = false
         clipChildren = true
         clipToPadding = true
+        val padPx = context.dpPx(1.5f)
+        setPadding(padPx, padPx, padPx, padPx)
 
         borderDrawable = GradientDrawable().apply {
-            setColor(AndroidColor.parseColor("#030711"))
-            cornerRadius = context.dpPx(10f).toFloat()
+            setColor(AndroidColor.parseColor("#070D1A"))
+            cornerRadius = context.dpPx(8f).toFloat()
             setStroke(context.dpPx(1.25f), AndroidColor.parseColor("#1F2B3E"))
         }
         background = borderDrawable
@@ -260,7 +262,8 @@ private class TabWebContainer(
         }
 
         webSlot = FrameLayout(context).apply {
-            setBackgroundColor(AndroidColor.parseColor("#030711"))
+            setBackgroundColor(AndroidColor.parseColor("#070D1A"))
+            clipToOutline = false
             clipChildren = true
             clipToPadding = true
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -353,16 +356,19 @@ private class MultiWebViewHost(
     val webViews: MutableList<WebView?>,
     val epochs: MutableList<Int>,
     var isSplitView: Boolean = true,
-    var safeIndex: Int = 0
+    var safeIndex: Int = 0,
+    var isRunnerVisible: Boolean = true
 )
 
 private fun layoutMultiContainers(
     host: MultiWebViewHost,
     isSplitView: Boolean,
-    safeIndex: Int
+    safeIndex: Int,
+    isRunnerVisible: Boolean
 ) {
     host.isSplitView = isSplitView
     host.safeIndex = safeIndex
+    host.isRunnerVisible = isRunnerVisible
     val w = host.root.width
     val h = host.root.height
     if (w <= 0 || h <= 0) return
@@ -379,7 +385,7 @@ private fun layoutMultiContainers(
         host.containers.forEach { container ->
             container.alpha = 1f
             container.visibility = View.VISIBLE
-            container.allowUserTouch = true
+            container.allowUserTouch = isRunnerVisible
         }
         applyBoundsIfChanged(host.containers[0], colW, rowH, 0, 0)
         applyBoundsIfChanged(host.containers[1], rightW, rowH, colW + gapPx, 0)
@@ -390,10 +396,11 @@ private fun layoutMultiContainers(
             val isSelected = idx == safeIndex
             container.alpha = if (isSelected) 1f else 0f
             container.visibility = View.VISIBLE
-            container.allowUserTouch = isSelected
+            container.allowUserTouch = isRunnerVisible && isSelected
             applyBoundsIfChanged(container, w, h, 0, 0)
         }
         host.containers.getOrNull(safeIndex)?.bringToFront()
+        host.webViews.getOrNull(safeIndex)?.onResume()
     }
 }
 
@@ -428,6 +435,8 @@ fun RunnerScreen(
     selectedCountry: Country2Fa,
     telegramConfig: TelegramChannelConfig = TelegramChannelConfig(),
     hasJoinedTelegram: Boolean = false,
+    isRunnerVisible: Boolean = true,
+    onGridModeChanged: (Boolean) -> Unit = {},
     onTelegramOpened: (String) -> Unit = {},
     onSelectTab: (Int) -> Unit,
     onAttachWebView: (Int, WebView) -> Unit,
@@ -474,6 +483,10 @@ fun RunnerScreen(
     var showCountryPicker by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
     val logListState = rememberLazyListState()
+
+    LaunchedEffect(isSplitView) {
+        onGridModeChanged(isSplitView)
+    }
 
     // Auto-fold settings HUD when automation starts so both Split WebViews get full workspace height
     LaunchedEffect(anyTabRunning) {
@@ -1145,12 +1158,11 @@ fun RunnerScreen(
                         webViews = webViews,
                         epochs = epochs,
                         isSplitView = isSplitView,
-                        safeIndex = safeIndex
+                        safeIndex = safeIndex,
+                        isRunnerVisible = isRunnerVisible
                     )
                     root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        root.post {
-                            layoutMultiContainers(host, host.isSplitView, host.safeIndex)
-                        }
+                        layoutMultiContainers(host, host.isSplitView, host.safeIndex, host.isRunnerVisible)
                     }
                     hostHolder = host
                     root
@@ -1178,6 +1190,7 @@ fun RunnerScreen(
                             container.webSlot.addView(freshWv)
                             host.webViews[idx] = freshWv
                             onAttachWebView(idx, freshWv)
+                            freshWv.onResume()
                         }
 
                         val tab = tabStates.getOrNull(idx)
@@ -1205,7 +1218,7 @@ fun RunnerScreen(
                             isSplitView = isSplitView
                         )
                     }
-                    layoutMultiContainers(host, isSplitView, safeIndex)
+                    layoutMultiContainers(host, isSplitView, safeIndex, isRunnerVisible)
                 },
                 onRelease = { _ ->
                     hostHolder?.let { host ->

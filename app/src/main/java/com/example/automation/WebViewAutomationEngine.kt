@@ -11,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebStorage
@@ -64,6 +65,18 @@ class WebViewAutomationEngine(
     @Volatile
     private var rendererGone = false
 
+    @Volatile
+    private var lastTargetUrl = ""
+
+    @Volatile
+    private var isGridCompact = true
+
+    @Volatile
+    private var lastLoadProgress = 0
+
+    @Volatile
+    private var lastMainFrameError: String? = null
+
     private var onRendererGoneCallback: (() -> Unit)? = null
 
     private data class CycleContext(
@@ -90,6 +103,7 @@ class WebViewAutomationEngine(
 
     private class AccessDeniedResetException(reason: String) : RuntimeException("ACCESS_DENIED_RESET:$reason")
     private class PasswordHideResetException(num: Int) : RuntimeException("PASSWORD_HIDE_RESET:$num")
+    private class RendererRecoveredException(reason: String) : RuntimeException("RENDERER_RECOVERED:$reason")
 
     companion object {
         private const val MAX_STEP_RETRIES = 4
@@ -228,14 +242,37 @@ class WebViewAutomationEngine(
 
     fun isProfileIsolated(): Boolean = multiProfileActive
 
+    fun setGridCompactMode(compact: Boolean) {
+        isGridCompact = compact
+        val wv = webView ?: return
+        wv.post {
+            runCatching {
+                wv.settings.textZoom = if (compact) 68 else 100
+                wv.requestLayout()
+                wv.invalidate()
+            }
+        }
+    }
+
+    private fun applyRendererPriority(wv: WebView, important: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val prio = if (important) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND
+                wv.setRendererPriorityPolicy(prio, false)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     fun attachWebView(
         wv: WebView,
         onUrlChanged: (String) -> Unit = {},
         onRendererGone: () -> Unit = {}
     ) {
+        val wasRecovering = rendererGone || (!isStopped && lastTargetUrl.isNotBlank())
         webView = wv
         rendererGone = false
+        lastMainFrameError = null
         onRendererGoneCallback = onRendererGone
 
         val targetProfile = profileName?.trim()?.takeIf { it.isNotEmpty() }
@@ -272,7 +309,7 @@ class WebViewAutomationEngine(
             setSupportMultipleWindows(true)
             loadWithOverviewMode = true
             useWideViewPort = true
-            textZoom = 100
+            textZoom = if (isGridCompact) 68 else 100
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
@@ -284,9 +321,7 @@ class WebViewAutomationEngine(
             userAgentString =
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        }
+        applyRendererPriority(wv, important = !isStopped)
         activeCookieManager().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
@@ -323,8 +358,11 @@ class WebViewAutomationEngine(
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                lastLoadProgress = newProgress
                 if (newProgress >= 95) {
                     isPageLoading = false
+                } else if (newProgress in 1..85) {
+                    isPageLoading = true
                 }
             }
 
@@ -392,6 +430,8 @@ class WebViewAutomationEngine(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 isPageLoading = true
+                lastLoadProgress = 10
+                lastMainFrameError = null
                 view?.evaluateJavascript(
                     "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}",
                     null
@@ -405,6 +445,7 @@ class WebViewAutomationEngine(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 isPageLoading = false
+                lastLoadProgress = 100
                 view?.evaluateJavascript(
                     "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}",
                     null
@@ -413,6 +454,17 @@ class WebViewAutomationEngine(
                     val displayUrl = if (url.startsWith("https://localhost/")) "about:blank" else url
                     currentLoadedUrl = displayUrl
                     onUrlChanged(displayUrl)
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    lastMainFrameError = error?.description?.toString() ?: "Page load error"
+                    isPageLoading = false
                 }
             }
 
@@ -426,8 +478,15 @@ class WebViewAutomationEngine(
                 return true
             }
         }
-        if (wv.url.isNullOrBlank() || wv.url == "about:blank") {
-            wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+        if (!wasRecovering && (wv.url.isNullOrBlank() || wv.url == "about:blank")) {
+            val tabOffsetMs = ((profileName?.lastOrNull()?.digitToIntOrNull() ?: 1) - 1).coerceIn(0, 3) * 140L
+            wv.postDelayed({
+                if (webView === wv && isStopped && (wv.url.isNullOrBlank() || wv.url == "about:blank")) {
+                    runCatching {
+                        wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+                    }
+                }
+            }, tabOffsetMs)
         }
     }
 
@@ -439,6 +498,9 @@ class WebViewAutomationEngine(
 
     fun requestStop() {
         isStopped = true
+        webView?.let { wv ->
+            wv.post { applyRendererPriority(wv, important = false) }
+        }
     }
 
     private fun checkNotStopped() {
@@ -454,24 +516,57 @@ class WebViewAutomationEngine(
         }
     }
 
-    private suspend fun getWebViewUrl(): String = withContext(Dispatchers.Main) {
-        webView?.url ?: currentLoadedUrl
+    private suspend fun awaitMountedWebView(timeoutMs: Long = 7_500L): WebView {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var waitedForRecovery = false
+        while (System.currentTimeMillis() < deadline) {
+            checkNotStopped()
+            val wv = webView
+            if (wv != null && !rendererGone) {
+                if (waitedForRecovery) {
+                    throw RendererRecoveredException("WebView reattached cleanly")
+                }
+                return wv
+            }
+            waitedForRecovery = true
+            delay(90L)
+        }
+        throw IllegalStateException("WebView is not mounted")
+    }
+
+    private suspend fun getWebViewUrl(): String {
+        val wv = runCatching { awaitMountedWebView(4_000L) }.getOrNull() ?: webView
+        return withContext(Dispatchers.Main) {
+            wv?.url ?: currentLoadedUrl
+        }
     }
 
     private suspend fun evalJs(script: String): String {
-        if (rendererGone) throw IllegalStateException("WebView renderer restarted")
-        val wv = webView ?: throw IllegalStateException("WebView is not mounted")
-        return withContext(Dispatchers.Main) {
-            withTimeoutOrNull(8_000L) {
-                suspendCancellableCoroutine { cont ->
-                    wv.evaluateJavascript(script) { raw ->
-                        if (cont.isActive) {
-                            cont.resume(raw ?: "null")
+        for (attempt in 0..1) {
+            val wv = awaitMountedWebView(7_500L)
+            val result = withContext(Dispatchers.Main) {
+                if (rendererGone || webView !== wv) return@withContext null
+                withTimeoutOrNull(6_000L) {
+                    suspendCancellableCoroutine<String> { cont ->
+                        runCatching {
+                            wv.evaluateJavascript(script) { raw ->
+                                if (cont.isActive) {
+                                    cont.resume(raw ?: "null")
+                                }
+                            }
+                        }.onFailure {
+                            if (cont.isActive) cont.resume("null")
                         }
                     }
                 }
-            } ?: "null"
+            }
+            if (result != null) return result
+            if (attempt == 0 && (rendererGone || webView !== wv)) {
+                delay(150L)
+                continue
+            }
         }
+        return "null"
     }
 
     private suspend fun evalJsJson(script: String): JSONObject? {
@@ -499,10 +594,14 @@ class WebViewAutomationEngine(
         }
     }
 
-    suspend fun wipeSessionAndCookies(log: (String) -> Unit = {}) {
+    suspend fun wipeSessionAndCookies(
+        loadStandbyAfterWipe: Boolean = true,
+        log: (String) -> Unit = {}
+    ) {
         withContext(Dispatchers.Main) {
             runCatching { webView?.stopLoading() }
             isPageLoading = false
+            lastMainFrameError = null
         }
         withTimeoutOrNull(950L) {
             runCatching {
@@ -581,10 +680,12 @@ class WebViewAutomationEngine(
                 runCatching { wv.clearCache(true) }
                 runCatching { wv.clearFormData() }
                 runCatching { wv.clearHistory() }
-                wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+                if (loadStandbyAfterWipe) {
+                    wv.loadDataWithBaseURL("https://localhost/", STANDBY_HTML, "text/html", "utf-8", null)
+                }
             }
         }
-        delay(180)
+        delay(160)
         if (clearedSharedOrIsolatedCookies) {
             log("Cleared this tab's cookies, WebStorage, cache, and DOM storage.")
         } else {
@@ -592,33 +693,98 @@ class WebViewAutomationEngine(
         }
     }
 
+    private suspend fun waitForLoadingToFinish(maxWaitMs: Long = 4_500L) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            checkNotStopped()
+            val state = evalJsJson(
+                """
+                (function() {
+                  var rs = document.readyState || '';
+                  var pb = document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"]');
+                  var activeSpinner = false;
+                  for (var i = 0; i < pb.length; i++) {
+                    var r = pb[i].getBoundingClientRect();
+                    if (r && r.width >= 8 && r.height >= 8) { activeSpinner = true; break; }
+                  }
+                  var hasControls = !!document.querySelector('a[href], button:not([disabled]), input:not([disabled]), [role="button"]:not([aria-disabled="true"])');
+                  return JSON.stringify({
+                    loading: rs === 'loading',
+                    spinner: activeSpinner,
+                    hasControls: hasControls
+                  });
+                })();
+                """.trimIndent()
+            )
+            val loadingDom = state?.optBoolean("loading") == true
+            val spinner = state?.optBoolean("spinner") == true
+            val hasControls = state?.optBoolean("hasControls") == true
+            if (!isPageLoading && !loadingDom && (!spinner || hasControls)) {
+                return
+            }
+            delay(130L)
+        }
+    }
+
     private suspend fun navigateAndWait(url: String, settleMs: Long = 240L): String {
         checkNotStopped()
-        val wv = webView ?: throw IllegalStateException("WebView is not mounted")
+        lastTargetUrl = url
+        val wv = awaitMountedWebView(7_500L)
         val parsed = runCatching { android.net.Uri.parse(url) }.getOrNull()
         val targetHost = parsed?.host?.lowercase().orEmpty().removePrefix("www.")
         val targetPathSeg = parsed?.path?.trim('/')?.substringAfterLast('/')?.lowercase().orEmpty()
-        val startMs = System.currentTimeMillis()
+        var startMs = System.currentTimeMillis()
+        var retriedLoad = false
         withContext(Dispatchers.Main) {
             isPageLoading = true
+            lastLoadProgress = 5
+            lastMainFrameError = null
+            wv.onResume()
             wv.evaluateJavascript("try{window.onbeforeunload=null;}catch(e){}", null)
             wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
         }
-        delay(65)
-        val deadline = System.currentTimeMillis() + 28_000L
+        delay(80)
+        val deadline = System.currentTimeMillis() + 30_000L
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
+            val curWv = webView
+            if (curWv == null || rendererGone) {
+                val recovered = awaitMountedWebView(7_500L)
+                withContext(Dispatchers.Main) {
+                    isPageLoading = true
+                    lastMainFrameError = null
+                    recovered.onResume()
+                    recovered.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+                }
+                startMs = System.currentTimeMillis()
+                delay(120)
+                continue
+            }
+            val elapsed = System.currentTimeMillis() - startMs
+            if (!retriedLoad && (lastMainFrameError != null || (elapsed > 9_500L && !isPageLoading && lastLoadProgress < 30))) {
+                retriedLoad = true
+                withContext(Dispatchers.Main) {
+                    isPageLoading = true
+                    lastMainFrameError = null
+                    curWv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+                }
+                startMs = System.currentTimeMillis()
+                delay(200)
+                continue
+            }
             val readyInfo = evalJsJson(
                 """
                 (function() {
                   var txt = ((document.body && document.body.innerText) || '').trim();
                   var href = (window.location.href || '').toLowerCase();
                   var hasInteractive = !!document.querySelector('a[href], button, input, [role="button"]');
+                  var hasSpinner = !!document.querySelector('[role="progressbar"], [aria-busy="true"]');
                   return JSON.stringify({
                     ready: document.readyState === 'complete',
                     interactive: document.readyState === 'interactive',
                     hasContent: txt.length > 20,
                     hasInteractive: hasInteractive,
+                    hasSpinner: hasSpinner,
                     isStandby: href.startsWith('https://localhost/'),
                     url: href
                   });
@@ -631,25 +797,24 @@ class WebViewAutomationEngine(
                 val interactive = readyInfo.optBoolean("interactive", false)
                 val hasContent = readyInfo.optBoolean("hasContent", false)
                 val hasInteractive = readyInfo.optBoolean("hasInteractive", false)
+                val hasSpinner = readyInfo.optBoolean("hasSpinner", false)
                 val currentUrl = readyInfo.optString("url", "")
                 val hostMatched = targetHost.isBlank() || currentUrl.contains(targetHost)
-                val elapsed = System.currentTimeMillis() - startMs
                 val pathMatched = targetPathSeg.isBlank() ||
                     currentUrl.contains(targetPathSeg) ||
                     (elapsed > 1100L && !isPageLoading) ||
                     elapsed > 3200L
-                if (!isStandby && hostMatched && pathMatched && hasContent &&
-                    (ready ||
-                        (interactive && elapsed > 900L) ||
-                        (hasInteractive && elapsed > 1000L) ||
-                        (!isPageLoading && elapsed > 1100L) ||
-                        elapsed > 3600L)
-                ) {
+                val domReadyEnough = ready ||
+                    (interactive && (hasInteractive || !hasSpinner) && elapsed > 900L) ||
+                    (hasInteractive && elapsed > 1000L) ||
+                    (!isPageLoading && elapsed > 1200L) ||
+                    elapsed > 4000L
+                if (!isStandby && hostMatched && pathMatched && (hasContent || hasInteractive) && domReadyEnough) {
                     isPageLoading = false
                     break
                 }
             }
-            delay(75)
+            delay(80)
         }
         waitTick(settleMs)
         return getWebViewUrl()
@@ -945,8 +1110,8 @@ class WebViewAutomationEngine(
                   if (clickable.tagName === 'A' && clickable.getAttribute('target') === '_blank') {
                     clickable.setAttribute('target', '_self');
                   }
-                  if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', behavior: 'auto' });
-                  if (clickable.focus) clickable.focus();
+                  if (clickable.scrollIntoView) clickable.scrollIntoView({ block: 'center', inline: 'center', behavior: 'auto' });
+                  if (clickable.focus) { try { clickable.focus({ preventScroll: true }); } catch(e) { clickable.focus(); } }
                   var r = clickable.getBoundingClientRect();
                   var vv = window.visualViewport;
                   var ox = vv ? (vv.offsetLeft || 0) : 0;
@@ -955,7 +1120,15 @@ class WebViewAutomationEngine(
                   var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
                   var cx = r.left + r.width / 2 - ox;
                   var cy = r.top + r.height / 2 - oy;
+                  var onTop = isOnTop(clickable);
                   var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+                  try {
+                    if (typeof Touch !== 'undefined' && typeof TouchEvent !== 'undefined') {
+                      var tObj = new Touch({ identifier: 1, target: clickable, clientX: opts.clientX, clientY: opts.clientY, pageX: opts.clientX + window.scrollX, pageY: opts.clientY + window.scrollY });
+                      clickable.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, composed: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
+                      clickable.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, composed: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
+                    }
+                  } catch(e) {}
                   try { clickable.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                   clickable.dispatchEvent(new MouseEvent('mousedown', opts));
                   try { clickable.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
@@ -965,6 +1138,7 @@ class WebViewAutomationEngine(
                   var resolvedHref = (linkEl && (linkEl.href || linkEl.getAttribute('href'))) || clickable.href || clickable.getAttribute('href') || '';
                   return JSON.stringify({
                     ok: true,
+                    onTop: onTop,
                     tag: clickable.tagName || '',
                     text: (clickable.innerText || clickable.textContent || '').trim().slice(0, 60),
                     href: resolvedHref,
@@ -1175,19 +1349,59 @@ class WebViewAutomationEngine(
         finalPollMs: Long = LONG_POLL_MS
     ) {
         if (waitForElement(nextTargets, 110L) != null) return
+        val dismissOverlays = listOf(
+            "Decline optional cookies",
+            "Only allow essential cookies",
+            "Allow all cookies",
+            "Not now",
+            "Continue on web",
+            "Stay on web"
+        )
         for (clickTry in 1..maxClicks) {
             checkNotStopped()
-            if (waitForElement(nextTargets, 90L) != null) return
+            if (isPageLoading) {
+                waitForLoadingToFinish(2_000L)
+            }
+            if (waitForElement(nextTargets, 110L) != null) return
+
+            val urlBefore = getWebViewUrl()
+            val blockingBanner = waitForElement(dismissOverlays, 90L)
+            if (blockingBanner != null &&
+                clickTargets.none { it.equals(blockingBanner, ignoreCase = true) } &&
+                nextTargets.none { it.equals(blockingBanner, ignoreCase = true) }
+            ) {
+                runCatching { clickElement(listOf(blockingBanner), 900L) }
+                waitTick(220L)
+                if (waitForElement(nextTargets, 220L) != null) return
+            }
+
             val clicked = runCatching { clickElement(clickTargets, 1800L) }.getOrNull()
-            if (clicked != null && clickTry >= 2) {
+            waitTick(280L)
+            if (waitForElement(nextTargets, 380L) != null) return
+
+            val urlAfterDom = getWebViewUrl()
+            val shouldFallbackTap = !isPageLoading && urlAfterDom == urlBefore &&
+                (clicked == null || !clicked.optBoolean("onTop", true) || clickTry >= 1)
+            if (shouldFallbackTap) {
                 val fresh = measureElementCenter(clickTargets)?.takeIf { it.optBoolean("ok") } ?: clicked
-                val cx = fresh.optDouble("cx", -1.0)
-                val cy = fresh.optDouble("cy", -1.0)
-                val iw = fresh.optDouble("iw", 0.0)
-                val ih = fresh.optDouble("ih", 0.0)
-                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                if (fresh != null) {
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                        waitTick(320L)
+                        if (waitForElement(nextTargets, 480L) != null) return
+                    }
                 }
+                if (clickTry >= 2 && !isPageLoading && getWebViewUrl() == urlBefore) {
+                    pressEnterOnWebView()
+                    waitTick(300L)
+                }
+            }
+            if (isPageLoading) {
+                waitForLoadingToFinish(perClickWaitMs)
             }
             if (waitForElement(nextTargets, perClickWaitMs) != null) return
         }
@@ -1673,17 +1887,28 @@ class WebViewAutomationEngine(
     }
 
     private suspend fun tapWebViewAtCssPoint(cx: Double, cy: Double, innerW: Double, innerH: Double) {
-        val wv = webView ?: return
+        var wv = webView ?: runCatching { awaitMountedWebView(2_000L) }.getOrNull() ?: return
         if (innerW <= 0.0 || innerH <= 0.0) return
-        val coords = withContext(Dispatchers.Main) {
-            if (wv.width <= 0 || wv.height <= 0) return@withContext null
+        var coords = withContext(Dispatchers.Main) {
+            if (wv.width < 10 || wv.height < 10) return@withContext null
             wv.isFocusable = true
             wv.isFocusableInTouchMode = true
             wv.requestFocus()
             val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(2f, (wv.width - 2).toFloat())
             val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(2f, (wv.height - 2).toFloat())
             x to y
-        } ?: return
+        }
+        if (coords == null) {
+            delay(90)
+            wv = webView ?: return
+            coords = withContext(Dispatchers.Main) {
+                if (wv.width < 10 || wv.height < 10) return@withContext null
+                wv.requestFocus()
+                val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(2f, (wv.width - 2).toFloat())
+                val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(2f, (wv.height - 2).toFloat())
+                x to y
+            } ?: return
+        }
         val downTime = SystemClock.uptimeMillis()
         withContext(Dispatchers.Main) {
             val props = arrayOf(
@@ -2848,6 +3073,11 @@ class WebViewAutomationEngine(
     ) {
         isStopped = false
         currentPasswordCache = password
+        webView?.let { wv ->
+            withContext(Dispatchers.Main) {
+                applyRendererPriority(wv, important = true)
+            }
+        }
         val ctx = CycleContext(password = password, country = country)
 
         val steps = listOf(
@@ -2888,59 +3118,69 @@ class WebViewAutomationEngine(
 
         var consecutiveRateLimits = 0
 
-        while (!isStopped) {
-            ctx.email = ""
-            ctx.token = ""
-            ctx.emailGeneratedInCycle = false
-            ctx.emailDeleted = false
-            ctx.username = ""
-            ctx.displayName = ""
-            ctx.museOtpCode = ""
-            ctx.preMuseMailIds = emptySet()
-            ctx.phone2fa = ""
-            ctx.phone2faNational = ""
-            ctx.twoFactorKey = ""
-            ctx.twoFactorEnabled = false
-            ctx.isStandaloneDobPage = false
-            ctx.dobYear = Random.nextInt(1996, 2005)
-            ctx.dobMonth = 6
-            ctx.dobDay = 15
+        try {
+            while (!isStopped) {
+                ctx.email = ""
+                ctx.token = ""
+                ctx.emailGeneratedInCycle = false
+                ctx.emailDeleted = false
+                ctx.username = ""
+                ctx.displayName = ""
+                ctx.museOtpCode = ""
+                ctx.preMuseMailIds = emptySet()
+                ctx.phone2fa = ""
+                ctx.phone2faNational = ""
+                ctx.twoFactorKey = ""
+                ctx.twoFactorEnabled = false
+                ctx.isStandaloneDobPage = false
+                ctx.dobYear = Random.nextInt(1996, 2005)
+                ctx.dobMonth = 6
+                ctx.dobDay = 15
 
-            try {
-                for (step in steps) {
-                    checkNotStopped()
-                    onStepChanged(step)
-                    executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
-                    waitTick(45L)
+                try {
+                    for (step in steps) {
+                        checkNotStopped()
+                        onStepChanged(step)
+                        executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
+                        waitTick(45L)
+                    }
+                    consecutiveRateLimits = 0
+                } catch (e: CancellationException) {
+                    onStepChanged(AutomationStep.IDLE)
+                    onLog("Automation stopped.", false)
+                    return
+                } catch (e: RendererRecoveredException) {
+                    onLog("WebView renderer recovered; restarting clean cycle...", false)
+                    wipeSessionAndCookies(loadStandbyAfterWipe = false) { msg -> onLog(msg, false) }
+                    waitTick(300L)
+                } catch (e: PasswordHideResetException) {
+                    onLog("Password hidden on DOB page; cookies wiped, restarting with fresh TempMail...", false)
+                    waitTick(350L)
+                } catch (e: AccessDeniedResetException) {
+                    onLog("Access Denied detected — wiping WebView session and reloading Meta...", true)
+                    wipeSessionAndCookies(loadStandbyAfterWipe = false) { msg -> onLog(msg, false) }
+                    waitTick(300L)
+                } catch (e: Throwable) {
+                    val msg = e.message ?: "Unexpected automation error"
+                    onLog("Failed after 5 attempts [${ctx.country.code}]: $msg — wiping cookies & restarting...", true)
+                    val isRateLimit = msg.contains("rate limit", ignoreCase = true) ||
+                        msg.contains("429", ignoreCase = true) ||
+                        msg.contains("blocked", ignoreCase = true)
+                    if (isRateLimit) {
+                        consecutiveRateLimits++
+                        val waitMs = (30_000L * consecutiveRateLimits).coerceAtMost(120_000L)
+                        onLog("Rate limit backoff: waiting ${waitMs / 1000}s after wiping cookies...", true)
+                        wipeSessionAndCookies(loadStandbyAfterWipe = false) { m -> onLog(m, false) }
+                        waitTick(waitMs)
+                    } else {
+                        wipeSessionAndCookies(loadStandbyAfterWipe = false) { m -> onLog(m, false) }
+                        waitTick(1800L)
+                    }
                 }
-                consecutiveRateLimits = 0
-            } catch (e: CancellationException) {
-                onStepChanged(AutomationStep.IDLE)
-                onLog("Automation stopped.", false)
-                return
-            } catch (e: PasswordHideResetException) {
-                onLog("Password hidden on DOB page; cookies wiped, restarting with fresh TempMail...", false)
-                waitTick(350L)
-            } catch (e: AccessDeniedResetException) {
-                onLog("Access Denied detected — wiping WebView session and reloading Meta...", true)
-                wipeSessionAndCookies { msg -> onLog(msg, false) }
-                waitTick(300L)
-            } catch (e: Throwable) {
-                val msg = e.message ?: "Unexpected automation error"
-                onLog("Failed after 5 attempts [${ctx.country.code}]: $msg — wiping cookies & restarting...", true)
-                val isRateLimit = msg.contains("rate limit", ignoreCase = true) ||
-                    msg.contains("429", ignoreCase = true) ||
-                    msg.contains("blocked", ignoreCase = true)
-                if (isRateLimit) {
-                    consecutiveRateLimits++
-                    val waitMs = (30_000L * consecutiveRateLimits).coerceAtMost(120_000L)
-                    onLog("Rate limit backoff: waiting ${waitMs / 1000}s after wiping cookies...", true)
-                    wipeSessionAndCookies { m -> onLog(m, false) }
-                    waitTick(waitMs)
-                } else {
-                    wipeSessionAndCookies { m -> onLog(m, false) }
-                    waitTick(2000L)
-                }
+            }
+        } finally {
+            webView?.let { wv ->
+                wv.post { applyRendererPriority(wv, important = false) }
             }
         }
         onStepChanged(AutomationStep.IDLE)
@@ -2961,6 +3201,13 @@ class WebViewAutomationEngine(
                     val backoff = 400L * attempt + Random.nextLong(100L, 300L)
                     onLog("Retrying ${step.key} (${attempt + 1}/$totalAttempts)...", false)
                     waitTick(backoff)
+                    if (isPageLoading) {
+                        waitForLoadingToFinish(2_500L)
+                    }
+                    if (attempt >= 2 && lastMainFrameError != null && lastTargetUrl.startsWith("http")) {
+                        onLog("Reloading page after load error...", false)
+                        navigateAndWait(lastTargetUrl, 250L)
+                    }
                 }
                 if (step != AutomationStep.OPEN_META && step != AutomationStep.CLEAR_AND_NEXT) {
                     val (limited, reason) = detectRateLimitOrBlock()
@@ -2969,6 +3216,8 @@ class WebViewAutomationEngine(
                 runStep(step, ctx, onLog, onAccountCompleted)
                 return
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: RendererRecoveredException) {
                 throw e
             } catch (e: AccessDeniedResetException) {
                 throw e
@@ -3039,7 +3288,7 @@ class WebViewAutomationEngine(
     ) {
         when (step) {
             AutomationStep.OPEN_META -> {
-                wipeSessionAndCookies()
+                wipeSessionAndCookies(loadStandbyAfterWipe = false)
                 onLog("Opening https://www.meta.ai/ (clean WebView session)...", false)
                 navigateAndWait("https://www.meta.ai/", 240L)
                 val ready = waitForElement(
@@ -3611,7 +3860,7 @@ class WebViewAutomationEngine(
                     return
                 }
                 ctx.passwordHideResets += 1
-                wipeSessionAndCookies()
+                wipeSessionAndCookies(loadStandbyAfterWipe = false)
                 if (ctx.passwordHideResets <= MAX_PASSWORD_HIDE_RESETS) {
                     throw PasswordHideResetException(ctx.passwordHideResets)
                 }
@@ -3681,10 +3930,22 @@ class WebViewAutomationEngine(
                         ctx.username = fillDetailsNameAndReadUsername(fallbackName)
                         waitTick(150L)
                     }
-                    runCatching {
+                    val clickRes = runCatching {
                         clickElement(listOf("Continue", "Confirm", "Next", "Finish", "Create account", "button[type=\"submit\"]"), 2200L)
+                    }.getOrNull()
+                    if (waitForElement(confirmTargets, 900L) != null) return
+                    if (clickRes != null) {
+                        val fresh = measureElementCenter(listOf("Continue", "Confirm", "Next", "Finish", "Create account"))?.takeIf { it.optBoolean("ok") } ?: clickRes
+                        val cx = fresh.optDouble("cx", -1.0)
+                        val cy = fresh.optDouble("cy", -1.0)
+                        val iw = fresh.optDouble("iw", 0.0)
+                        val ih = fresh.optDouble("ih", 0.0)
+                        if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                        }
+                        if (clickTry >= 2) pressEnterOnWebView()
                     }
-                    if (waitForElement(confirmTargets, 3200L) != null) return
+                    if (waitForElement(confirmTargets, 2600L) != null) return
                 }
                 waitForElement(confirmTargets, LONG_POLL_MS)
                     ?: throw IllegalStateException("Timed out waiting for Confirm Your account")
@@ -3745,8 +4006,18 @@ class WebViewAutomationEngine(
                         150L
                     )
                     if (openBtn != null) {
-                        runCatching { clickElement(listOf(openBtn), 1200L) }
-                        waitTick(280L)
+                        val openClick = runCatching { clickElement(listOf(openBtn), 1200L) }.getOrNull()
+                        waitTick(250L)
+                        if (getInputValueBySelectors(EMAIL_INPUT_SELECTORS) == null && openClick != null) {
+                            val cx = openClick.optDouble("cx", -1.0)
+                            val cy = openClick.optDouble("cy", -1.0)
+                            val iw = openClick.optDouble("iw", 0.0)
+                            val ih = openClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(250L)
+                            }
+                        }
                         continue
                     }
                     waitTick(140L)
@@ -3762,6 +4033,7 @@ class WebViewAutomationEngine(
 
                 val deadline = System.currentTimeMillis() + MAIL_POLL_MS
                 var lastSubmitAt = 0L
+                var submitTries = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (isMuseWaitlistReached()) return
@@ -3776,12 +4048,26 @@ class WebViewAutomationEngine(
                     }
 
                     val now = System.currentTimeMillis()
-                    if (now - lastSubmitAt >= 2000L) {
-                        runCatching {
-                            clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1800L)
+                    if (now - lastSubmitAt >= 1800L) {
+                        val clickTargets = listOf("Continue", "Next", "button[type=\"submit\"]")
+                        val clickRes = runCatching { clickElement(clickTargets, 1800L) }.getOrNull()
+                        submitTries++
+                        waitTick(300L)
+                        if (waitForElement(CODE_SCREEN_TARGETS, 220L) == null && !isMuseWaitlistReached()) {
+                            val fresh = measureElementCenter(clickTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                            if (fresh != null) {
+                                val cx = fresh.optDouble("cx", -1.0)
+                                val cy = fresh.optDouble("cy", -1.0)
+                                val iw = fresh.optDouble("iw", 0.0)
+                                val ih = fresh.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                }
+                            }
+                            if (submitTries >= 2) pressEnterOnWebView()
                         }
                         lastSubmitAt = System.currentTimeMillis()
-                        waitTick(500L)
+                        waitTick(320L)
                         continue
                     }
                     waitTick(160L)
@@ -3802,27 +4088,57 @@ class WebViewAutomationEngine(
                 ctx.museOtpCode = code
                 onLog("OTP received: $code", false)
                 fillOtpCode(code)
-                try {
-                    clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1800L)
-                } catch (_: Throwable) {}
+                val submitTargets = listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]")
+                val firstClick = runCatching { clickElement(submitTargets, 1800L) }.getOrNull()
+                if (firstClick != null) {
+                    waitTick(250L)
+                    if (!isMuseWaitlistReached() && waitForElement(MUSE_OTP_ONLY_TARGETS, 150L) != null) {
+                        val cx = firstClick.optDouble("cx", -1.0)
+                        val cy = firstClick.optDouble("cy", -1.0)
+                        val iw = firstClick.optDouble("iw", 0.0)
+                        val ih = firstClick.optDouble("ih", 0.0)
+                        if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                        }
+                    }
+                }
                 val deadline = System.currentTimeMillis() + 30_000L
                 var lastOtpRefillAt = System.currentTimeMillis()
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (isMuseWaitlistReached()) return
                     if (waitForElement(MUSE_OTP_ONLY_TARGETS, 150L) != null) {
-                        val clicked = runCatching {
-                            clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 800L)
-                        }.isSuccess
-                        if (!clicked && System.currentTimeMillis() - lastOtpRefillAt > 4000L) {
+                        val clickRes = runCatching { clickElement(submitTargets, 800L) }.getOrNull()
+                        if (clickRes != null) {
+                            waitTick(200L)
+                            if (waitForElement(MUSE_OTP_ONLY_TARGETS, 120L) != null && !isMuseWaitlistReached()) {
+                                val cx = clickRes.optDouble("cx", -1.0)
+                                val cy = clickRes.optDouble("cy", -1.0)
+                                val iw = clickRes.optDouble("iw", 0.0)
+                                val ih = clickRes.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                }
+                            }
+                        } else if (System.currentTimeMillis() - lastOtpRefillAt > 4000L) {
                             fillOtpCode(code)
                             lastOtpRefillAt = System.currentTimeMillis()
-                            runCatching {
-                                clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]"), 1200L)
-                            }
+                            runCatching { clickElement(submitTargets, 1200L) }
                         }
                     } else if (waitForElement(listOf("Continue as"), 150L) != null) {
-                        runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }
+                        val contAs = runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }.getOrNull()
+                        if (contAs != null) {
+                            waitTick(200L)
+                            if (!isMuseWaitlistReached() && waitForElement(listOf("Continue as"), 120L) != null) {
+                                val cx = contAs.optDouble("cx", -1.0)
+                                val cy = contAs.optDouble("cy", -1.0)
+                                val iw = contAs.optDouble("iw", 0.0)
+                                val ih = contAs.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                }
+                            }
+                        }
                     }
                     delay(200L)
                 }
@@ -3898,8 +4214,18 @@ class WebViewAutomationEngine(
                     }
                     val startBtn = waitForElement(listOf("Get started"), 100L)
                     if (startBtn != null) {
-                        runCatching { clickElement(listOf("Get started"), 1400L) }
+                        val startClick = runCatching { clickElement(listOf("Get started"), 1400L) }.getOrNull()
                         waitTick(250L)
+                        if (waitForElement(smsMethodTargets + phoneTargets, 140L) == null && startClick != null) {
+                            val cx = startClick.optDouble("cx", -1.0)
+                            val cy = startClick.optDouble("cy", -1.0)
+                            val iw = startClick.optDouble("iw", 0.0)
+                            val ih = startClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(250L)
+                            }
+                        }
                         continue
                     }
                     val accountCardTargets = listOfNotNull(
@@ -3909,8 +4235,18 @@ class WebViewAutomationEngine(
                     )
                     val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 100L) else null
                     if (card != null) {
-                        runCatching { clickElement(listOf(card), 1200L) }
+                        val cardClick = runCatching { clickElement(listOf(card), 1200L) }.getOrNull()
                         waitTick(250L)
+                        if (waitForElement(smsMethodTargets + phoneTargets + listOf("Get started"), 140L) == null && cardClick != null) {
+                            val cx = cardClick.optDouble("cx", -1.0)
+                            val cy = cardClick.optDouble("cy", -1.0)
+                            val iw = cardClick.optDouble("iw", 0.0)
+                            val ih = cardClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(250L)
+                            }
+                        }
                         continue
                     }
                     waitTick(110L)
@@ -4125,8 +4461,23 @@ class WebViewAutomationEngine(
                     ) != null
                     val btn = waitForElement(listOf("Next", "Continue", "Done", "button[type=\"submit\"]"), 250L)
                     if (btn != null && telStillPresent) {
-                        runCatching { clickElement(listOf(btn), 1400L) }
-                        waitTick(320L)
+                        val nextClick = runCatching { clickElement(listOf(btn, "Next", "Continue", "Done"), 1400L) }.getOrNull()
+                        waitTick(300L)
+                        if (waitForElement(smsSentTargets, 450L) != null) return
+                        if (nextClick != null) {
+                            val cx = nextClick.optDouble("cx", -1.0)
+                            val cy = nextClick.optDouble("cy", -1.0)
+                            val iw = nextClick.optDouble("iw", 0.0)
+                            val ih = nextClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(320L)
+                            }
+                            if (tapTry >= 2 && waitForElement(smsSentTargets, 250L) == null) {
+                                pressEnterOnWebView()
+                                waitTick(250L)
+                            }
+                        }
                         if (waitForElement(smsSentTargets, 900L) != null) return
                     } else if (!telStillPresent) {
                         return
@@ -4551,11 +4902,30 @@ class WebViewAutomationEngine(
                         }
                         if (isAuthApp2FaSelected()) {
                             onLog("Selected 2FA method: Authentication app.", false)
-                            runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1400L) }
+                            val nxt = runCatching { clickElement(listOf("Next", "Continue", "button[type=\"submit\"]"), 1400L) }.getOrNull()
                             waitTick(250L)
+                            if (nxt != null && waitForElement(qrTargets + otpScreenTargets, 140L) == null) {
+                                val cx = nxt.optDouble("cx", -1.0)
+                                val cy = nxt.optDouble("cy", -1.0)
+                                val iw = nxt.optDouble("iw", 0.0)
+                                val ih = nxt.optDouble("ih", 0.0)
+                                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                    tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                    waitTick(250L)
+                                }
+                            }
                             continue
                         }
-                        runCatching { clickElement(listOf("Authentication app", "Set up authentication app"), 1200L) }
+                        val optClick = runCatching { clickElement(listOf("Authentication app", "Set up authentication app"), 1200L) }.getOrNull()
+                        if (optClick != null && !isAuthApp2FaSelected()) {
+                            val cx = optClick.optDouble("cx", -1.0)
+                            val cy = optClick.optDouble("cy", -1.0)
+                            val iw = optClick.optDouble("iw", 0.0)
+                            val ih = optClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            }
+                        }
                         waitTick(220L)
                         continue
                     }
@@ -4572,8 +4942,18 @@ class WebViewAutomationEngine(
                         100L
                     )
                     if (addMethodBtn != null) {
-                        runCatching { clickElement(listOf(addMethodBtn), 1400L) }
+                        val addClick = runCatching { clickElement(listOf(addMethodBtn), 1400L) }.getOrNull()
                         waitTick(220L)
+                        if (addClick != null && waitForElement(listOf("Authentication app"), 140L) == null) {
+                            val cx = addClick.optDouble("cx", -1.0)
+                            val cy = addClick.optDouble("cy", -1.0)
+                            val iw = addClick.optDouble("iw", 0.0)
+                            val ih = addClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(200L)
+                            }
+                        }
                         continue
                     }
 
@@ -4584,8 +4964,18 @@ class WebViewAutomationEngine(
                     )
                     val card = if (accountCardTargets.isNotEmpty()) waitForElement(accountCardTargets, 95L) else null
                     if (card != null) {
-                        runCatching { clickElement(listOf(card), 1200L) }
+                        val cardClick = runCatching { clickElement(listOf(card), 1200L) }.getOrNull()
                         waitTick(220L)
+                        if (cardClick != null && waitForElement(listOf("Authentication app", "Add additional method", "Add a method"), 140L) == null) {
+                            val cx = cardClick.optDouble("cx", -1.0)
+                            val cy = cardClick.optDouble("cy", -1.0)
+                            val iw = cardClick.optDouble("iw", 0.0)
+                            val ih = cardClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(200L)
+                            }
+                        }
                         continue
                     }
                     waitTick(110L)
@@ -4695,20 +5085,36 @@ class WebViewAutomationEngine(
                         waitTick(waitMs)
                     }
                     val totp = TotpGenerator.generateTotp(secret)
+                    val submitBtnTargets = listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done", "button[type=\"submit\"]")
                     if (totp != lastSubmittedTotp) {
                         fillOtpCode(totp)
                         lastSubmittedTotp = totp
                         submittedOnce = true
                         onLog("Entered 2FA TOTP code: $totp", false)
-                        runCatching {
-                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done", "button[type=\"submit\"]"), 1500L)
+                        val verifyClick = runCatching { clickElement(submitBtnTargets, 1500L) }.getOrNull()
+                        waitTick(280L)
+                        if (verifyClick != null && waitForElement(doneTargets, 120L) == null && waitForElement(codeInputSelectors, 100L) != null) {
+                            val cx = verifyClick.optDouble("cx", -1.0)
+                            val cy = verifyClick.optDouble("cy", -1.0)
+                            val iw = verifyClick.optDouble("iw", 0.0)
+                            val ih = verifyClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(250L)
+                            }
                         }
-                        waitTick(320L)
                     } else {
-                        runCatching {
-                            clickElement(listOf("Next", "Continue", "Confirm", "Verify", "Submit", "Done"), 900L)
-                        }
+                        val verifyClick = runCatching { clickElement(submitBtnTargets, 900L) }.getOrNull()
                         waitTick(200L)
+                        if (verifyClick != null && waitForElement(doneTargets, 120L) == null && waitForElement(codeInputSelectors, 100L) != null) {
+                            val cx = verifyClick.optDouble("cx", -1.0)
+                            val cy = verifyClick.optDouble("cy", -1.0)
+                            val iw = verifyClick.optDouble("iw", 0.0)
+                            val ih = verifyClick.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            }
+                        }
                     }
                 }
                 throw IllegalStateException("Timed out waiting for Authentication app 2FA confirmation")
@@ -4750,8 +5156,9 @@ class WebViewAutomationEngine(
                     val matched = waitForElement(emailTargets, 140L)
                     if (matched != null) {
                         val res = runCatching { clickElement(listOf(matched), 1400L) }.getOrNull()
-                        tapTries++
-                        if (tapTries >= 2 && res != null) {
+                        waitTick(220L)
+                        if (waitForElement(deleteTargets, 320L) != null) return
+                        if (res != null) {
                             val cx = res.optDouble("cx", -1.0)
                             val cy = res.optDouble("cy", -1.0)
                             val iw = res.optDouble("iw", 0.0)
@@ -4774,15 +5181,15 @@ class WebViewAutomationEngine(
                 val deleteTargets = listOf("Delete email", "Delete email address", "Remove email", "Remove email address")
                 val confirmModalTargets = listOf("Delete email address?", "You'll no longer be able to use this email", "input[type=\"password\"]")
                 val deadline = System.currentTimeMillis() + POLL_ELEMENT_MS
-                var tapTries = 0
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(confirmModalTargets, 95L) != null) return
                     val matched = waitForElement(deleteTargets, 140L)
                     if (matched != null) {
                         val res = runCatching { clickElement(listOf(matched), 1400L) }.getOrNull()
-                        tapTries++
-                        if (tapTries >= 2 && res != null) {
+                        waitTick(220L)
+                        if (waitForElement(confirmModalTargets, 320L) != null) return
+                        if (res != null) {
                             val cx = res.optDouble("cx", -1.0)
                             val cy = res.optDouble("cy", -1.0)
                             val iw = res.optDouble("iw", 0.0)
@@ -5062,7 +5469,7 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.CLEAR_AND_NEXT -> {
-                wipeSessionAndCookies { m -> onLog(m, false) }
+                wipeSessionAndCookies(loadStandbyAfterWipe = false) { m -> onLog(m, false) }
                 val cooldown = Random.nextLong(650L, 1150L)
                 onLog("Cycle finished. Cooling down ${cooldown / 1000}s before next run...", false)
                 waitTick(cooldown)

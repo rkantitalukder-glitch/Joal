@@ -11,21 +11,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.automation.TempMailClient
 import com.example.automation.WebViewAutomationEngine
-import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.model.AutomationLogEntry
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
-import com.example.model.LicensePlan
-import com.example.model.LicenseRecord
 import com.example.model.RunnerTabUiState
 import com.example.model.SavedAccountRecord
 import com.example.model.TelegramChannelConfig
-import com.example.model.UiState
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,8 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -46,30 +37,10 @@ import java.util.Date
 import java.util.Locale
 
 class MainViewModel(
-    private val currentUserId: String,
     val deviceId: String,
-    private val licenseRepository: LicenseRepository,
     private val telegramConfigRepository: TelegramConfigRepository,
     private val localAccountStore: LocalAccountStore
 ) : ViewModel() {
-
-    private val _isAdmin = MutableStateFlow(licenseRepository.isCurrentUserBootstrappedAdmin())
-    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
-
-    private val _isActivatingKey = MutableStateFlow(false)
-    val isActivatingKey: StateFlow<Boolean> = _isActivatingKey.asStateFlow()
-
-    private val _activationMessage = MutableStateFlow<String?>(null)
-    val activationMessage: StateFlow<String?> = _activationMessage.asStateFlow()
-
-    private val _adminActionMessage = MutableStateFlow<String?>(null)
-    val adminActionMessage: StateFlow<String?> = _adminActionMessage.asStateFlow()
-
-    private val _isGeneratingKey = MutableStateFlow(false)
-    val isGeneratingKey: StateFlow<Boolean> = _isGeneratingKey.asStateFlow()
-
-    private val _isSavingTelegramConfig = MutableStateFlow(false)
-    val isSavingTelegramConfig: StateFlow<Boolean> = _isSavingTelegramConfig.asStateFlow()
 
     private val _activeTabIndex = MutableStateFlow(0)
     val activeTabIndex: StateFlow<Int> = _activeTabIndex.asStateFlow()
@@ -94,9 +65,11 @@ class MainViewModel(
     private val tabJobs = arrayOfNulls<Job>(TAB_COUNT)
     private var batchStartJob: Job? = null
 
+    private val sharedTempMailClient = TempMailClient()
+
     private val engines: List<WebViewAutomationEngine> = List(TAB_COUNT) { idx ->
         WebViewAutomationEngine(
-            tempMailClient = TempMailClient(),
+            tempMailClient = sharedTempMailClient,
             profileName = "autotask_tab_${idx + 1}",
             allowSharedCookieWipe = {
                 _tabStates.value.withIndex().none { (otherIdx, st) -> otherIdx != idx && st.isRunning }
@@ -110,16 +83,13 @@ class MainViewModel(
     val selectedCountry: StateFlow<Country2Fa> = localAccountStore.selectedCountry
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Country2Fa.BD)
 
-    val storedLicenseKey: StateFlow<String> = localAccountStore.activeLicenseKey
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
-
     val joinedTelegramUrl: StateFlow<String> = localAccountStore.joinedTelegramUrl
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
     val telegramConfig: StateFlow<TelegramChannelConfig> =
-        telegramConfigRepository.observeTelegramConfig(currentUserId)
-            .catch { emit(TelegramChannelConfig()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TelegramChannelConfig())
+        telegramConfigRepository.observeTelegramConfig("")
+            .catch { emit(TelegramChannelRepositoryFallback) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TelegramChannelRepositoryFallback)
 
     val hasJoinedTelegramChannel: StateFlow<Boolean> = combine(
         telegramConfig,
@@ -131,156 +101,6 @@ class MainViewModel(
 
     val savedAccounts: StateFlow<List<SavedAccountRecord>> = localAccountStore.savedAccounts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val myLicensesState: StateFlow<UiState<List<LicenseRecord>>> =
-        licenseRepository.observeMyLicenses(currentUserId)
-            .map<List<LicenseRecord>, UiState<List<LicenseRecord>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                emit(UiState.Error(firestoreError?.localizedMessage ?: error.localizedMessage ?: "Failed to load license"))
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
-
-    val activeLicense: StateFlow<LicenseRecord?> = combine(
-        myLicensesState,
-        storedLicenseKey
-    ) { state, preferredKey ->
-        val list = (state as? UiState.Success)?.data ?: return@combine null
-        val usable = list.filter { it.isUsableOnDevice(deviceId) }
-        usable.firstOrNull { it.keyCode.equals(preferredKey, ignoreCase = true) }
-            ?: usable.firstOrNull()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val adminLicensesState: StateFlow<UiState<List<LicenseRecord>>> = _isAdmin
-        .flatMapLatest { admin ->
-            if (!admin) {
-                flowOf(UiState.Success(emptyList()))
-            } else {
-                licenseRepository.observeAllLicensesAdmin()
-                    .map<List<LicenseRecord>, UiState<List<LicenseRecord>>> { UiState.Success(it) }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        emit(
-                            UiState.Error(
-                                firestoreError?.localizedMessage ?: error.localizedMessage ?: "Failed to load keys"
-                            )
-                        )
-                    }
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
-
-    init {
-        viewModelScope.launch {
-            _isAdmin.value = licenseRepository.checkIsAdmin(currentUserId)
-        }
-    }
-
-    fun clearActivationMessage() {
-        _activationMessage.value = null
-    }
-
-    fun clearAdminActionMessage() {
-        _adminActionMessage.value = null
-    }
-
-    fun activateLicense(rawKey: String) {
-        if (_isActivatingKey.value) return
-        viewModelScope.launch {
-            _isActivatingKey.value = true
-            _activationMessage.value = null
-            val res = licenseRepository.activateLicenseKey(rawKey, deviceId)
-            res.onSuccess { activated ->
-                localAccountStore.saveActiveLicenseKey(activated.keyCode)
-                _activationMessage.value = "License ${activated.keyCode} activated (${activated.remainingDaysLabel()})."
-            }.onFailure { err ->
-                _activationMessage.value = err.message ?: "Activation failed"
-            }
-            _isActivatingKey.value = false
-        }
-    }
-
-    fun generateAdminLicense(plan: LicensePlan, maxDevices: Int, note: String) {
-        if (_isGeneratingKey.value) return
-        viewModelScope.launch {
-            _isGeneratingKey.value = true
-            _adminActionMessage.value = null
-            val res = licenseRepository.createLicenseKey(plan, maxDevices, note)
-            res.onSuccess { created ->
-                _adminActionMessage.value = "Generated ${created.keyCode} (${plan.label}, max $maxDevices device)"
-            }.onFailure { err ->
-                _adminActionMessage.value = "Create failed: ${err.message}"
-            }
-            _isGeneratingKey.value = false
-        }
-    }
-
-    fun toggleRevokeAdmin(record: LicenseRecord) {
-        viewModelScope.launch {
-            val nextStatus = when (record.status) {
-                "revoked" -> if (record.ownerUid.isNotBlank()) "active" else "unused"
-                else -> "revoked"
-            }
-            licenseRepository.updateLicenseStatusAdmin(record.keyCode, nextStatus)
-                .onSuccess {
-                    _adminActionMessage.value = "${record.keyCode} -> $nextStatus"
-                }
-                .onFailure { err ->
-                    _adminActionMessage.value = "Update failed: ${err.message}"
-                }
-        }
-    }
-
-    fun resetDevicesAdmin(keyCode: String) {
-        viewModelScope.launch {
-            licenseRepository.resetLicenseDevicesAdmin(keyCode)
-                .onSuccess { _adminActionMessage.value = "Cleared bound devices for $keyCode" }
-                .onFailure { err -> _adminActionMessage.value = "Reset failed: ${err.message}" }
-        }
-    }
-
-    fun deleteLicenseAdmin(keyCode: String) {
-        viewModelScope.launch {
-            licenseRepository.deleteLicenseAdmin(keyCode)
-                .onSuccess { _adminActionMessage.value = "Deleted $keyCode" }
-                .onFailure { err -> _adminActionMessage.value = "Delete failed: ${err.message}" }
-        }
-    }
-
-    fun saveTelegramConfigAdmin(
-        title: String,
-        rawUrl: String,
-        description: String,
-        requireJoinBeforeRun: Boolean
-    ) {
-        if (_isSavingTelegramConfig.value) return
-        viewModelScope.launch {
-            _isSavingTelegramConfig.value = true
-            _adminActionMessage.value = null
-            telegramConfigRepository.saveTelegramConfig(
-                channelTitle = title,
-                rawChannelUrl = rawUrl,
-                description = description,
-                requireJoinBeforeRun = requireJoinBeforeRun
-            ).onSuccess { saved ->
-                _adminActionMessage.value = if (saved.hasConfiguredChannel()) {
-                    "Telegram channel updated: ${saved.normalizedJoinUrl()}"
-                } else {
-                    "Telegram channel link cleared."
-                }
-            }.onFailure { err ->
-                _adminActionMessage.value = "Telegram save failed: ${err.message}"
-            }
-            _isSavingTelegramConfig.value = false
-        }
-    }
 
     fun markTelegramChannelJoined(normalizedUrl: String) {
         if (normalizedUrl.isBlank()) return
@@ -294,6 +114,10 @@ class MainViewModel(
         if (tabIndex in engines.indices) {
             _activeTabIndex.value = tabIndex
         }
+    }
+
+    fun setGridCompactMode(compact: Boolean) {
+        engines.forEach { it.setGridCompactMode(compact) }
     }
 
     fun attachWebView(tabIndex: Int, webView: WebView) {
@@ -338,11 +162,6 @@ class MainViewModel(
             appendTabLog(tabIndex, "Password must be at least 6 characters before starting.", isError = true)
             return
         }
-        val active = activeLicense.value
-        if (active == null || !active.isUsableOnDevice(deviceId)) {
-            appendTabLog(tabIndex, "Valid active license required to run automation.", isError = true)
-            return
-        }
 
         val engine = engines[tabIndex]
         updateTab(tabIndex) {
@@ -360,7 +179,8 @@ class MainViewModel(
         )
 
         tabJobs[tabIndex]?.cancel()
-        tabJobs[tabIndex] = viewModelScope.launch {
+        val launchedJob = viewModelScope.launch {
+            val currentJob = coroutineContext[Job]
             localAccountStore.savePassword(cleanPwd)
             localAccountStore.saveCountry(country)
             try {
@@ -379,9 +199,13 @@ class MainViewModel(
                     }
                 )
             } finally {
-                updateTab(tabIndex) { it.copy(isRunning = false, currentStep = AutomationStep.IDLE) }
+                if (tabJobs[tabIndex] === currentJob) {
+                    tabJobs[tabIndex] = null
+                    updateTab(tabIndex) { it.copy(isRunning = false, currentStep = AutomationStep.IDLE) }
+                }
             }
         }
+        tabJobs[tabIndex] = launchedJob
     }
 
     fun stopTab(tabIndex: Int) {
@@ -399,18 +223,13 @@ class MainViewModel(
             appendTabLog(_activeTabIndex.value, "Password must be at least 6 characters before starting.", isError = true)
             return
         }
-        val active = activeLicense.value
-        if (active == null || !active.isUsableOnDevice(deviceId)) {
-            appendTabLog(_activeTabIndex.value, "Valid active license required to run automation.", isError = true)
-            return
-        }
         batchStartJob?.cancel()
         batchStartJob = viewModelScope.launch {
             for (idx in engines.indices) {
                 if (!_tabStates.value[idx].isRunning) {
                     startTab(idx, cleanPwd, country)
                     if (idx < engines.lastIndex) {
-                        delay(450L)
+                        delay(700L)
                     }
                 }
             }
@@ -498,6 +317,7 @@ class MainViewModel(
 
     companion object {
         const val TAB_COUNT = 4
+        private val TelegramChannelRepositoryFallback = TelegramConfigRepository.DEFAULT_TELEGRAM_CONFIG
 
         @SuppressLint("HardwareIds")
         fun resolveDeviceId(context: Context): String {
@@ -511,16 +331,11 @@ class MainViewModel(
             return "DEV-$hex"
         }
 
-        fun provideFactory(
-            context: Context,
-            currentUserId: String
-        ): ViewModelProvider.Factory = viewModelFactory {
+        fun provideFactory(context: Context): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val appContext = context.applicationContext
                 MainViewModel(
-                    currentUserId = currentUserId,
                     deviceId = resolveDeviceId(appContext),
-                    licenseRepository = LicenseRepository(appContext),
                     telegramConfigRepository = TelegramConfigRepository(appContext),
                     localAccountStore = LocalAccountStore(appContext)
                 )

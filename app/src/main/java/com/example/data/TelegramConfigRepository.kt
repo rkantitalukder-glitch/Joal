@@ -20,28 +20,49 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class TelegramConfigRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val dbProvider: () -> FirebaseFirestore?,
+    private val authProvider: () -> FirebaseAuth? = { runCatching { Firebase.auth }.getOrNull() }
 ) {
+    constructor(db: FirebaseFirestore, auth: FirebaseAuth = Firebase.auth) : this(
+        dbProvider = { db },
+        authProvider = { auth }
+    )
+
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        dbProvider = {
+            runCatching {
+                FirebaseFirestore.getInstance(
+                    context.applicationContext.getString(R.string.firestore_database_id)
+                )
+            }.getOrNull()
+        },
+        authProvider = { runCatching { Firebase.auth }.getOrNull() }
     )
 
     companion object {
         private const val COLLECTION_APP_CONFIG = "app_config"
         private const val DOC_TELEGRAM = "telegram"
+        val DEFAULT_TELEGRAM_CONFIG = TelegramChannelConfig(
+            id = DOC_TELEGRAM,
+            channelTitle = "AutoTask Official Channel",
+            channelUrl = "https://t.me/rsmarketin",
+            description = "Join our Telegram channel for latest APK updates & support.",
+            requireJoinBeforeRun = false
+        )
     }
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return authProvider()?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in before accessing app configuration.")
     }
 
-    fun observeTelegramConfig(userId: String): Flow<TelegramChannelConfig> = flow {
-        val uid = requireUserId()
-        require(uid == userId) { "Mismatched user ID for Telegram config observation." }
+    fun observeTelegramConfig(userId: String = ""): Flow<TelegramChannelConfig> = flow {
+        val db = dbProvider()
+        val uid = authProvider()?.currentUser?.uid
+        if (db == null || uid.isNullOrBlank() || (userId.isNotBlank() && uid != userId)) {
+            emit(DEFAULT_TELEGRAM_CONFIG)
+            return@flow
+        }
         val path = "$COLLECTION_APP_CONFIG/$DOC_TELEGRAM"
         emitAll(
             db.collection(COLLECTION_APP_CONFIG)
@@ -49,12 +70,13 @@ class TelegramConfigRepository(
                 .snapshots()
                 .map { snapshot ->
                     if (!snapshot.exists()) {
-                        TelegramChannelConfig()
+                        DEFAULT_TELEGRAM_CONFIG
                     } else {
-                        snapshot.toObject(
+                        val parsed = snapshot.toObject(
                             TelegramChannelConfig::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ) ?: TelegramChannelConfig()
+                        ) ?: DEFAULT_TELEGRAM_CONFIG
+                        if (parsed.hasConfiguredChannel()) parsed else DEFAULT_TELEGRAM_CONFIG
                     }
                 }
                 .catch { error ->
@@ -62,11 +84,7 @@ class TelegramConfigRepository(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
-                    }
-                    emit(TelegramChannelConfig())
+                    emit(DEFAULT_TELEGRAM_CONFIG)
                 }
         )
     }
@@ -111,6 +129,7 @@ class TelegramConfigRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
+            val db = dbProvider() ?: throw IllegalStateException("Firestore unavailable")
             db.collection(COLLECTION_APP_CONFIG)
                 .document(DOC_TELEGRAM)
                 .set(payload)
