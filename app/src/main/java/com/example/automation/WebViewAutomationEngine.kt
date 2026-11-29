@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -1106,7 +1107,7 @@ class WebViewAutomationEngine(
             """
             (function() {
               var u = (window.location.href || '').toLowerCase();
-              var b = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+              var b = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               if (b.includes('join the waiting list for muse') || b.includes("isn't available in your country")) {
                 return JSON.stringify({ accessDenied: false, limited: false, reason: '' });
               }
@@ -3372,9 +3373,19 @@ class WebViewAutomationEngine(
 
     private fun ensureBundledSelfieFile(context: Context): File? {
         cachedSelfieFile?.let { existing ->
-            if (existing.exists() && existing.length() > 0L) return existing
+            if (existing.exists() && existing.length() > 0L && existing.canRead()) return existing
         }
         return runCatching {
+            val userSelfieCandidates = listOfNotNull(
+                File("/sdcard/selfie.jpg"),
+                context.getExternalFilesDir(null)?.let { File(it, "selfie.jpg") }
+            )
+            for (cand in userSelfieCandidates) {
+                if (runCatching { cand.exists() && cand.isFile && cand.canRead() && cand.length() > 0L }.getOrDefault(false)) {
+                    cachedSelfieFile = cand
+                    return cand
+                }
+            }
             val outFile = File(context.applicationContext.cacheDir, "verification_selfie.jpg")
             if (!outFile.exists() || outFile.length() == 0L) {
                 context.applicationContext.assets.open("verification_selfie.jpg").use { input ->
@@ -3390,6 +3401,77 @@ class WebViewAutomationEngine(
                 null
             }
         }.getOrNull()
+    }
+
+    private suspend fun injectSelfieViaDataTransfer(
+        selfieFile: File,
+        onLog: (String, Boolean) -> Unit
+    ): Boolean {
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching { selfieFile.readBytes() }.getOrNull()
+        } ?: return false
+        if (bytes.isEmpty()) return false
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val b64Json = JSONObject.quote(b64)
+        val res = evalJsJson(
+            """
+            (function() {
+              try {
+                var findFileInput = function(root) {
+                  if (!root) return null;
+                  var byId = root.querySelector ? (root.querySelector('#file-upload') || root.querySelector('input[type="file"]')) : null;
+                  if (byId) return byId;
+                  var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                  var cap = Math.min(all.length, 350);
+                  for (var i = 0; i < cap; i++) {
+                    if (all[i].shadowRoot) {
+                      var nested = findFileInput(all[i].shadowRoot);
+                      if (nested) return nested;
+                    }
+                  }
+                  return null;
+                };
+                var inp = findFileInput(document);
+                if (!inp) return JSON.stringify({ ok: false, reason: 'no_file_input' });
+                var binStr = atob($b64Json);
+                var len = binStr.length;
+                var arr = new Uint8Array(len);
+                for (var idx = 0; idx < len; idx++) {
+                  arr[idx] = binStr.charCodeAt(idx);
+                }
+                var blob = new Blob([arr], { type: 'image/jpeg' });
+                var file = new File([blob], 'verification_selfie.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+                var dt = new DataTransfer();
+                dt.items.add(file);
+                try {
+                  var desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+                  if (desc && desc.set) {
+                    desc.set.call(inp, dt.files);
+                  } else {
+                    inp.files = dt.files;
+                  }
+                } catch(e1) {
+                  try { inp.files = dt.files; } catch(e2) {}
+                }
+                try {
+                  if (inp._valueTracker && inp._valueTracker.setValue) {
+                    inp._valueTracker.setValue('');
+                  }
+                } catch(e3) {}
+                inp.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+                return JSON.stringify({ ok: !!(inp.files && inp.files.length > 0), count: inp.files ? inp.files.length : 0 });
+              } catch(err) {
+                return JSON.stringify({ ok: false, reason: String(err) });
+              }
+            })();
+            """.trimIndent()
+        )
+        val ok = res?.optBoolean("ok") == true
+        if (ok) {
+            onLog("Injected verification selfie via DataTransfer (${bytes.size / 1024} KB).", false)
+        }
+        return ok
     }
 
     private tailrec fun findActivityWindow(context: Context?): Window? = when (context) {
@@ -3494,7 +3576,7 @@ class WebViewAutomationEngine(
             """
             (function() {
               var url = (window.location.href || '').toLowerCase();
-              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               var phrases = ['join the waiting list for muse', 'join waiting list', 'join the waitlist', "you're on the waiting list", "you've joined the waiting list", "isn't available in your country"];
               var onWaitlist = phrases.some(function(p) { return body.includes(p); }) || (url.includes('muse.ai/access') && !body.includes('enter your code'));
               return JSON.stringify({ onWaitlist: onWaitlist });
@@ -3509,7 +3591,7 @@ class WebViewAutomationEngine(
             """
             (function() {
               var url = (window.location.href || '').toLowerCase();
-              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               var hit = url.includes('auth.meta.com/checkpoints') ||
                 body.includes("confirm that you're human") ||
                 body.includes('upload a verification selfie') ||
@@ -3521,6 +3603,47 @@ class WebViewAutomationEngine(
             """.trimIndent()
         )
         return res?.optBoolean("hit") == true
+    }
+
+    private suspend fun isPostCheckpointReady(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var url = (window.location.href || '').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var waitlistPhrases = ['join the waiting list for muse', 'join waiting list', 'join the waitlist', "you're on the waiting list", "you've joined the waiting list", "isn't available in your country"];
+              if (waitlistPhrases.some(function(p) { return body.includes(p); }) || (url.includes('muse.ai/access') && !body.includes('enter your code'))) {
+                return JSON.stringify({ ready: true, kind: 'waitlist' });
+              }
+              var stillCheckpoint = url.includes('auth.meta.com/checkpoints') ||
+                body.includes("confirm that you're human") ||
+                body.includes('upload a verification selfie') ||
+                body.includes('upload image') ||
+                body.includes("i'm not a robot") ||
+                body.includes('enter your code') ||
+                !!document.querySelector('iframe[src*="recaptcha" i], iframe[title*="reCAPTCHA" i], input[type="file"]');
+              if (stillCheckpoint) {
+                return JSON.stringify({ ready: false, kind: 'checkpoint' });
+              }
+              var hasSpinner = !!document.querySelector('[role="progressbar"], [aria-busy="true"]');
+              if (hasSpinner && body.length < 40) {
+                return JSON.stringify({ ready: false, kind: 'loading' });
+              }
+              var onAuthHost = url.includes('auth.meta.com');
+              var dashboardHosts = url.includes('accountscenter.meta.com') ||
+                url.includes('meta.com/quest') ||
+                url.includes('www.meta.com') ||
+                url.includes('horizon.meta.com') ||
+                url.includes('oculus.com') ||
+                url.includes('www.meta.ai');
+              var dashboardPhrases = ['two-factor authentication', 'meta quest', 'meta horizon', 'set up two-factor', 'protect your account', 'add phone number', 'welcome to meta'];
+              var ready = (!onAuthHost && !url.includes('muse.ai') && dashboardHosts && body.length > 24) ||
+                (!url.includes('muse.ai') && dashboardPhrases.some(function(p) { return body.includes(p); }));
+              return JSON.stringify({ ready: ready, kind: ready ? 'dashboard' : 'other' });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("ready") == true
     }
 
     private var currentPasswordCache = ""
@@ -4648,13 +4771,24 @@ class WebViewAutomationEngine(
                 if (isMuseCheckpointScreenReached()) {
                     runMuseHumanCheckpoint(onLog)
                 }
-                if (isMuseWaitlistReached()) {
-                    onLog("Muse waitlist confirmed.", false)
-                    return
+                val checkDeadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+                while (System.currentTimeMillis() < checkDeadline) {
+                    checkNotStopped()
+                    if (isMuseWaitlistReached()) {
+                        onLog("Muse waitlist reached.", false)
+                        return
+                    }
+                    if (isPostCheckpointReady()) {
+                        onLog("Meta Quest / account dashboard ready. Proceeding to 2FA setup...", false)
+                        return
+                    }
+                    if (isMuseCheckpointScreenReached()) {
+                        runMuseHumanCheckpoint(onLog)
+                        continue
+                    }
+                    waitTick(250L)
                 }
-                waitForElement(MUSE_WAITLIST_TARGETS, POLL_ELEMENT_MS)
-                    ?: throw IllegalStateException("Muse waitlist screen not detected")
-                onLog("Muse waitlist reached.", false)
+                throw IllegalStateException("Muse waitlist or Meta Quest dashboard not detected after checkpoint")
             }
 
             else -> Unit
@@ -4666,7 +4800,7 @@ class WebViewAutomationEngine(
             """
             (function() {
               var u = (window.location.href || '').toLowerCase();
-              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               var vv = window.visualViewport;
               var iw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
               var ih = (vv && vv.height > 0) ? vv.height : (window.innerHeight || 1920);
@@ -4687,7 +4821,7 @@ class WebViewAutomationEngine(
               };
               var isEnabledBtn = function(el) {
                 if (!el) return false;
-                if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('tabindex') === '-1') return false;
                 if (el.closest && el.closest('[aria-disabled="true"]')) return false;
                 try {
                   var st = window.getComputedStyle(el);
@@ -4708,9 +4842,9 @@ class WebViewAutomationEngine(
                 var r = fr.getBoundingClientRect();
                 var vis = isVis(fr);
                 if (!vis) continue;
-                if ((src.includes('bframe') || title.includes('challenge')) && r.width >= 180 && r.height >= 200 && r.bottom > 20 && r.top < ih - 10) {
+                if ((src.includes('bframe') || title.includes('challenge')) && r.width >= 120 && r.height >= 150 && r.bottom > 20 && r.top < ih - 10) {
                   bframeRect = { left: r.left, top: r.top, width: r.width, height: r.height };
-                } else if ((src.includes('recaptcha') || title.includes('recaptcha')) && !src.includes('bframe') && !title.includes('challenge') && r.width >= 140 && r.height >= 40) {
+                } else if ((src.includes('recaptcha') || title.includes('recaptcha')) && !src.includes('bframe') && !title.includes('challenge') && r.width >= 80 && r.height >= 28) {
                   anchorRect = { left: r.left, top: r.top, width: r.width, height: r.height };
                 }
               }
@@ -4742,13 +4876,16 @@ class WebViewAutomationEngine(
                   }
                 }
               }
-              var fileInput = document.querySelector('input[type="file"]');
+              var fileInput = document.querySelector('#file-upload') || document.querySelector('input[type="file"]');
               var previewImg = document.querySelector('img[src^="blob:"], img[src^="data:"], img[alt*="selfie" i], img[alt*="preview" i]');
               var hasPreview = !!(previewImg && isVis(previewImg));
               var spinner = !!document.querySelector('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"]');
+              var recaptchaResp = document.querySelector('textarea[name="g-recaptcha-response"], #g-recaptcha-response');
+              var hasRecaptchaToken = !!(recaptchaResp && (recaptchaResp.value || '').trim().length > 20);
               var contRect = continueBtn ? continueBtn.getBoundingClientRect() : null;
               var upRect = uploadBtn ? uploadBtn.getBoundingClientRect() : null;
-              var hasHumanAccount = body.includes("confirm that you're human to use your account");
+              var hasHumanAccount = body.includes("confirm that you're human to use your account") ||
+                (body.includes("confirm that you're human") && !anchorRect && !bframeRect && !body.includes("i'm not a robot") && !body.includes("recaptcha") && !!continueBtn && isEnabledBtn(continueBtn));
               var hasSelfie = body.includes('upload a verification selfie') || body.includes('upload image') || !!fileInput;
               var hasRecaptcha = (body.includes("confirm that you're human") && !hasHumanAccount) || !!anchorRect || !!bframeRect || body.includes("i'm not a robot");
               return JSON.stringify({
@@ -4757,6 +4894,7 @@ class WebViewAutomationEngine(
                 ih: ih,
                 hasHumanAccount: hasHumanAccount,
                 hasRecaptcha: hasRecaptcha,
+                hasRecaptchaToken: hasRecaptchaToken,
                 hasSelfie: hasSelfie,
                 hasContinue: !!continueBtn,
                 continueEnabled: isEnabledBtn(continueBtn),
@@ -4792,45 +4930,49 @@ class WebViewAutomationEngine(
     }
 
     private suspend fun runMuseHumanCheckpoint(onLog: (String, Boolean) -> Unit) {
-        if (isMuseWaitlistReached()) return
+        if (isPostCheckpointReady()) return
 
-        val waitForAnyCheckpointOrWaitlist = System.currentTimeMillis() + 6_000L
+        onLog("Waiting up to 15s for 'Confirm that you're human' or next screen...", false)
+        val waitForAnyCheckpointOrWaitlist = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < waitForAnyCheckpointOrWaitlist) {
             checkNotStopped()
-            if (isMuseWaitlistReached()) return
+            if (isPostCheckpointReady()) return
             if (isMuseCheckpointScreenReached()) break
             waitTick(180L)
         }
-        if (isMuseWaitlistReached()) return
+        if (isPostCheckpointReady()) return
         if (!isMuseCheckpointScreenReached()) return
 
         val appCtx = webView?.context?.applicationContext
             ?: runCatching { awaitMountedWebView(4_000L).context.applicationContext }.getOrNull()
         val solver = appCtx?.let { getOrCreateCaptchaSolver(it) }
-        appCtx?.let { ensureBundledSelfieFile(it) }
+        val selfieFile = appCtx?.let { ensureBundledSelfieFile(it) }
+        val extensionSolverJs = solver?.loadBundledExtensionScript()
 
-        val deadline = System.currentTimeMillis() + 120_000L
+        val deadline = System.currentTimeMillis() + 135_000L
         var lastAnchorTapAt = 0L
+        var anchorTapCount = 0
         var lastUploadTriggerAt = 0L
         var lastHumanContinueAt = 0L
         var lastCaptchContinueAt = 0L
         var lastSelfieContinueAt = 0L
         var gridSolveRounds = 0
         val tappedCellsInRound = mutableSetOf<Int>()
+        var injectedExtForUrl: String? = null
         var loggedHuman = false
         var loggedRecaptcha = false
         var loggedSelfie = false
 
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
-            if (isMuseWaitlistReached()) {
-                onLog("Muse waitlist reached after checkpoint.", false)
+            if (isPostCheckpointReady()) {
+                onLog("Checkpoint completed; ready for Meta Quest / 2FA setup.", false)
                 return
             }
 
             if (isPageLoading) {
                 waitForLoadingToFinish(2_500L)
-                if (isMuseWaitlistReached()) return
+                if (isPostCheckpointReady()) return
             }
 
             val dom = inspectMuseCheckpointDom()
@@ -4839,11 +4981,14 @@ class WebViewAutomationEngine(
                 continue
             }
 
+            val curUrl = dom.optString("url", "")
             val iw = dom.optDouble("iw", 0.0)
             val ih = dom.optDouble("ih", 0.0)
             val hasHumanAccount = dom.optBoolean("hasHumanAccount")
             val hasRecaptcha = dom.optBoolean("hasRecaptcha")
+            val hasRecaptchaToken = dom.optBoolean("hasRecaptchaToken")
             val hasSelfie = dom.optBoolean("hasSelfie")
+            val hasFileInput = dom.optBoolean("hasFileInput")
             val hasContinue = dom.optBoolean("hasContinue")
             val continueEnabled = dom.optBoolean("continueEnabled")
             val contCx = dom.optDouble("contCx", -1.0)
@@ -4854,16 +4999,16 @@ class WebViewAutomationEngine(
             val isCheckpointUrl = dom.optBoolean("isCheckpointUrl")
             val now = System.currentTimeMillis()
 
-            // 1. Screen 1: "Confirm that you're human to use your account" -> Continue
+            // 1. Screen 1: "Confirm that you're human to use your account" -> click Continue -> wait for Captcha
             if (hasHumanAccount) {
                 if (!loggedHuman) {
-                    onLog("Meta human verification screen detected. Clicking Continue...", false)
+                    onLog("'Confirm that you're human' screen detected. Clicking Continue...", false)
                     loggedHuman = true
                 }
                 if (now - lastHumanContinueAt > 1400L) {
                     val clickRes = runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1400L) }.getOrNull()
                     waitTick(260L)
-                    if (isMuseWaitlistReached()) return
+                    if (isPostCheckpointReady()) return
                     val after = inspectMuseCheckpointDom()
                     if (after?.optBoolean("hasHumanAccount") == true) {
                         val tapX = clickRes?.optDouble("cx", contCx)?.takeIf { it > 0 } ?: contCx
@@ -4882,22 +5027,27 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            // 2. Screen 2/3/4: "Confirm that you're human" + reCAPTCHA Enterprise
+            // 2. Screen 2/3/4: Captcha page (autocaptcha.zip script if bundled + ONNX/MLKit solver)
             if (hasRecaptcha) {
                 if (!loggedRecaptcha) {
-                    onLog("reCAPTCHA checkpoint detected. Checking & solving verification...", false)
+                    onLog("Captcha checkpoint detected. Solving reCAPTCHA...", false)
                     loggedRecaptcha = true
                 }
+                if (!extensionSolverJs.isNullOrBlank() && injectedExtForUrl != curUrl) {
+                    injectedExtForUrl = curUrl
+                    onLog("Injecting autocaptcha JS solver script...", false)
+                    runCatching { evalJs(extensionSolverJs) }
+                }
 
-                // 2a. Checkmark complete -> Continue is enabled!
-                if (hasContinue && continueEnabled) {
+                // 2a. Captcha solved (Continue enabled or g-recaptcha-response token present)
+                if (hasContinue && (continueEnabled || hasRecaptchaToken)) {
                     if (now - lastCaptchContinueAt > 1500L) {
-                        onLog("reCAPTCHA verified! Clicking Continue...", false)
+                        onLog("Captcha solved! Clicking Continue...", false)
                         val clickRes = runCatching { clickElement(listOf("Continue", "Next", "button[type=\"submit\"]"), 1500L) }.getOrNull()
                         waitTick(320L)
-                        if (isMuseWaitlistReached()) return
+                        if (isPostCheckpointReady()) return
                         val after = inspectMuseCheckpointDom()
-                        if (after?.optBoolean("hasRecaptcha") == true && after.optBoolean("continueEnabled")) {
+                        if (after?.optBoolean("hasRecaptcha") == true && (after.optBoolean("continueEnabled") || after.optBoolean("hasRecaptchaToken"))) {
                             val tapX = clickRes?.optDouble("cx", contCx)?.takeIf { it > 0 } ?: contCx
                             val tapY = clickRes?.optDouble("cy", contCy)?.takeIf { it > 0 } ?: contCy
                             if (tapX > 0 && tapY > 0 && iw > 0 && ih > 0) {
@@ -4906,12 +5056,23 @@ class WebViewAutomationEngine(
                             }
                         }
                         lastCaptchContinueAt = System.currentTimeMillis()
+                        // Wait up to 20s for selfie screen or Meta Quest loading/dashboard
+                        val postCaptchaWait = System.currentTimeMillis() + 20_000L
+                        while (System.currentTimeMillis() < postCaptchaWait) {
+                            checkNotStopped()
+                            if (isPostCheckpointReady()) return
+                            val nxt = inspectMuseCheckpointDom()
+                            if (nxt != null && (nxt.optBoolean("hasSelfie") || nxt.optBoolean("hasHumanAccount") || (!nxt.optBoolean("hasRecaptcha") && !nxt.optBoolean("spinner") && !isPageLoading))) {
+                                break
+                            }
+                            waitTick(250L)
+                        }
                     }
-                    waitTick(350L)
+                    waitTick(300L)
                     continue
                 }
 
-                // 2b. Visual grid challenge popup (bframe) is open!
+                // 2b. Visual grid challenge popup (bframe) is open
                 if (bframe != null && solver != null && iw > 0 && ih > 0) {
                     scrollRecaptchaFrameIntoView("iframe[src*=\"bframe\" i], iframe[title*=\"challenge\" i]", alignTop = true)
                     val refreshed = inspectMuseCheckpointDom()
@@ -4926,12 +5087,8 @@ class WebViewAutomationEngine(
 
                     val bframeBmp = captureWebViewRectBitmap(bLeft, bTop, bW, bH, fIw, fIh)
                     if (bframeBmp != null) {
-                        val plan = try {
-                            withContext(Dispatchers.Default) {
-                                solver.solveChallengeFromBitmap(bframeBmp, tappedCellsInRound)
-                            }
-                        } finally {
-                            // keep dimensions before recycle
+                        val plan = withContext(Dispatchers.Default) {
+                            solver.solveChallengeFromBitmap(bframeBmp, tappedCellsInRound)
                         }
                         val bmpW = bframeBmp.width.toDouble().coerceAtLeast(1.0)
                         val bmpH = bframeBmp.height.toDouble().coerceAtLeast(1.0)
@@ -4970,7 +5127,6 @@ class WebViewAutomationEngine(
                                 }
 
                                 if (plan.isDynamicNoneLeft) {
-                                    // Wait for dynamic tiles to fade in before next check or verify
                                     waitTick(1350L)
                                 }
                             } else {
@@ -4982,7 +5138,6 @@ class WebViewAutomationEngine(
 
                             val shouldClickVerify = !plan.isDynamicNoneLeft || plan.selectedCells.isEmpty() || gridSolveRounds >= 3
                             if (shouldClickVerify) {
-                                // Ensure footer of bframe is inside viewport before tapping VERIFY/NEXT/SKIP
                                 val preVerify = inspectMuseCheckpointDom()
                                 val vFrame = preVerify?.optJSONObject("bframe")
                                 val vIh = preVerify?.optDouble("ih", fIh) ?: fIh
@@ -5025,9 +5180,11 @@ class WebViewAutomationEngine(
                     val aTop = freshAnchor.optDouble("top", 0.0)
                     val aW = freshAnchor.optDouble("width", 0.0)
                     val aH = freshAnchor.optDouble("height", 0.0)
-                    if (aW >= 100.0 && aH >= 35.0) {
-                        val cbX = aLeft + (aW * 0.105).coerceIn(22.0, 34.0)
+                    if (aW >= 80.0 && aH >= 28.0) {
+                        val ratio = if (anchorTapCount % 2 == 0) 0.105 else 0.135
+                        val cbX = aLeft + (aW * ratio).coerceIn(18.0, 42.0)
                         val cbY = aTop + aH * 0.50
+                        anchorTapCount++
                         onLog("Tapping reCAPTCHA 'I'm not a robot' checkbox...", false)
                         tapWebViewAtCssPoint(cbX, cbY, aIw, aIh)
                         lastAnchorTapAt = System.currentTimeMillis()
@@ -5040,20 +5197,20 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            // 3. Screen 5: "Upload a verification selfie" -> auto-attach verification_selfie.jpg -> Continue
+            // 3. Screen 5: "Upload a verification selfie" (20s timeout / JS DataTransfer + Continue polling)
             if (hasSelfie) {
                 if (!loggedSelfie) {
-                    onLog("Verification selfie screen detected. Uploading verification photo...", false)
+                    onLog("'Upload a verification selfie' detected. Attaching selfie photo...", false)
                     loggedSelfie = true
                 }
 
-                // 3a. Selfie uploaded & Continue is active!
+                // 3a. Selfie uploaded & Continue is active
                 if (hasContinue && continueEnabled) {
                     if (now - lastSelfieContinueAt > 1600L) {
-                        onLog("Selfie attached! Clicking Continue...", false)
+                        onLog("Selfie verified & Continue enabled! Clicking Continue...", false)
                         val clickRes = runCatching { clickElement(listOf("Continue", "Next", "Submit", "button[type=\"submit\"]"), 1500L) }.getOrNull()
                         waitTick(350L)
-                        if (isMuseWaitlistReached()) return
+                        if (isPostCheckpointReady()) return
                         val after = inspectMuseCheckpointDom()
                         if (after?.optBoolean("hasSelfie") == true && after.optBoolean("continueEnabled")) {
                             val tapX = clickRes?.optDouble("cx", contCx)?.takeIf { it > 0 } ?: contCx
@@ -5064,74 +5221,65 @@ class WebViewAutomationEngine(
                             }
                         }
                         lastSelfieContinueAt = System.currentTimeMillis()
-                        waitForLoadingToFinish(3_500L)
+                        // Wait for Meta Quest loading screen / redirect to complete (up to 20s)
+                        val postSelfieWait = System.currentTimeMillis() + 20_000L
+                        while (System.currentTimeMillis() < postSelfieWait) {
+                            checkNotStopped()
+                            if (isPostCheckpointReady()) return
+                            val nxt = inspectMuseCheckpointDom()
+                            if (nxt != null && !nxt.optBoolean("spinner") && !isPageLoading && !nxt.optBoolean("hasSelfie")) {
+                                break
+                            }
+                            waitTick(300L)
+                        }
                     }
-                    waitTick(350L)
+                    waitTick(300L)
                     continue
                 }
 
-                // 3b. Need to trigger "Upload Image" / <input type="file">
+                // 3b. Upload via JS DataTransfer first; fallback to Upload Image tap + WebView file chooser
                 if (now - lastUploadTriggerAt >= 2600L) {
-                    appCtx?.let { ensureBundledSelfieFile(it) }
-                    val beforeChooser = lastFileChooserTriggeredAt
-                    val upCx = dom.optDouble("upCx", -1.0)
-                    val upCy = dom.optDouble("upCy", -1.0)
-
-                    val clickedUp = runCatching {
-                        clickElement(listOf("Upload Image", "Upload photo", "Choose file", "Select image", "input[type=\"file\"]"), 1200L)
-                    }.getOrNull()
-                    waitTick(350L)
-
-                    if (lastFileChooserTriggeredAt == beforeChooser && iw > 0 && ih > 0) {
-                        val tx = clickedUp?.optDouble("cx", upCx)?.takeIf { it > 0 } ?: upCx
-                        val ty = clickedUp?.optDouble("cy", upCy)?.takeIf { it > 0 } ?: upCy
-                        if (tx > 0 && ty > 0) {
-                            onLog("Tapping 'Upload Image' to open Android WebView file chooser...", false)
-                            tapWebViewAtCssPoint(tx, ty, iw, ih)
-                            waitTick(450L)
-                        }
+                    val resolvedSelfie = selfieFile ?: appCtx?.let { ensureBundledSelfieFile(it) }
+                    var uploadedViaJs = false
+                    if (hasFileInput && resolvedSelfie != null) {
+                        uploadedViaJs = injectSelfieViaDataTransfer(resolvedSelfie, onLog)
                     }
 
-                    if (lastFileChooserTriggeredAt == beforeChooser) {
-                        // Direct tap on <input type="file"> center if hidden/covered by dropzone
-                        val fileRect = evalJsJson(
-                            """
-                            (function() {
-                              var inp = document.querySelector('input[type="file"]');
-                              if (!inp) return JSON.stringify({ ok: false });
-                              var box = inp.closest('[role="button"], label, div') || inp;
-                              var r = box.getBoundingClientRect();
-                              var vv = window.visualViewport;
-                              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
-                              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
-                              try { inp.click(); } catch(e) {}
-                              return JSON.stringify({ ok: r.width > 10 && r.height > 10, cx: r.left + r.width / 2, cy: r.top + r.height / 2, iw: iw, ih: ih });
-                            })();
-                            """.trimIndent()
-                        )
-                        waitTick(320L)
-                        if (lastFileChooserTriggeredAt == beforeChooser && fileRect?.optBoolean("ok") == true) {
-                            val fx = fileRect.optDouble("cx", -1.0)
-                            val fy = fileRect.optDouble("cy", -1.0)
-                            val fiw = fileRect.optDouble("iw", iw)
-                            val fih = fileRect.optDouble("ih", ih)
-                            if (fx > 0 && fy > 0 && fiw > 0 && fih > 0) {
-                                tapWebViewAtCssPoint(fx, fy, fiw, fih)
+                    if (!uploadedViaJs) {
+                        val beforeChooser = lastFileChooserTriggeredAt
+                        val upCx = dom.optDouble("upCx", -1.0)
+                        val upCy = dom.optDouble("upCy", -1.0)
+
+                        val clickedUp = runCatching {
+                            clickElement(listOf("Upload Image", "Upload photo", "Choose file", "Select image", "input[type=\"file\"]"), 1200L)
+                        }.getOrNull()
+                        waitTick(350L)
+
+                        if (lastFileChooserTriggeredAt == beforeChooser && iw > 0 && ih > 0) {
+                            val tx = clickedUp?.optDouble("cx", upCx)?.takeIf { it > 0 } ?: upCx
+                            val ty = clickedUp?.optDouble("cy", upCy)?.takeIf { it > 0 } ?: upCy
+                            if (tx > 0 && ty > 0) {
+                                onLog("Tapping 'Upload Image' for selfie upload...", false)
+                                tapWebViewAtCssPoint(tx, ty, iw, ih)
+                                waitTick(450L)
                             }
+                        }
+
+                        if (lastFileChooserTriggeredAt == beforeChooser && resolvedSelfie != null) {
+                            uploadedViaJs = injectSelfieViaDataTransfer(resolvedSelfie, onLog)
                         }
                     }
 
                     lastUploadTriggerAt = System.currentTimeMillis()
-                    if (lastFileChooserTriggeredAt > beforeChooser) {
-                        onLog("Verification selfie uploaded; waiting for Continue button...", false)
-                        val waitEnableUntil = System.currentTimeMillis() + 5_000L
-                        while (System.currentTimeMillis() < waitEnableUntil) {
-                            checkNotStopped()
-                            if (isMuseWaitlistReached()) return
-                            val pollDom = inspectMuseCheckpointDom()
-                            if (pollDom?.optBoolean("continueEnabled") == true) break
-                            waitTick(200L)
-                        }
+                    // Poll DOM up to 20s for Continue button to become clickable & enabled
+                    onLog("Waiting for selfie upload processing & Continue button...", false)
+                    val waitEnableUntil = System.currentTimeMillis() + 20_000L
+                    while (System.currentTimeMillis() < waitEnableUntil) {
+                        checkNotStopped()
+                        if (isPostCheckpointReady()) return
+                        val pollDom = inspectMuseCheckpointDom()
+                        if (pollDom?.optBoolean("continueEnabled") == true) break
+                        waitTick(250L)
                     }
                     continue
                 }
@@ -5140,7 +5288,7 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            // 4. Intermediate loading / submitting / reviewing page
+            // 4. Intermediate Meta Quest loading / submitting / reviewing page
             if (hasSpinner || isPageLoading || isCheckpointUrl) {
                 waitForLoadingToFinish(2_500L)
                 waitTick(250L)
@@ -5151,7 +5299,7 @@ class WebViewAutomationEngine(
             if (hasContinue && continueEnabled && contCx > 0 && contCy > 0 && iw > 0 && ih > 0 && now - lastHumanContinueAt > 1800L) {
                 runCatching { clickElement(listOf("Continue", "Next"), 1200L) }
                 waitTick(250L)
-                if (!isMuseWaitlistReached() && !hasSpinner) {
+                if (!isPostCheckpointReady() && !hasSpinner) {
                     tapWebViewAtCssPoint(contCx, contCy, iw, ih)
                 }
                 lastHumanContinueAt = System.currentTimeMillis()
@@ -5160,8 +5308,8 @@ class WebViewAutomationEngine(
             waitTick(260L)
         }
 
-        if (!isMuseWaitlistReached()) {
-            throw IllegalStateException("Timed out in Meta human/selfie checkpoint before reaching Muse waitlist")
+        if (!isPostCheckpointReady()) {
+            throw IllegalStateException("Timed out in Meta human/selfie checkpoint before reaching dashboard or waitlist")
         }
     }
 

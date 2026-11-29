@@ -13,7 +13,9 @@ import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
 import java.nio.FloatBuffer
+import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
@@ -74,6 +76,7 @@ class CaptchaSolverEngine(private val context: Context) {
 
     private var scannedAssetModels = false
     private val discoveredAssetModels = mutableMapOf<String, String>()
+    private val extractedFileModels = mutableMapOf<String, String>()
 
     private fun getOrtEnv(): OrtEnvironment? {
         if (env != null) return env
@@ -91,24 +94,95 @@ class CaptchaSolverEngine(private val context: Context) {
             val entries = runCatching { appContext.assets.list(dir) }.getOrNull() ?: continue
             for (file in entries) {
                 val lower = file.lowercase()
+                val assetPath = if (dir.isEmpty()) file else "$dir/$file"
                 if (lower.endsWith(".onnx") || lower.endsWith(".ort")) {
-                    val path = if (dir.isEmpty()) file else "$dir/$file"
                     val baseName = lower.substringBeforeLast('.')
                         .replace("_", " ")
                         .replace("-", " ")
                         .trim()
-                    discoveredAssetModels[baseName] = path
+                    discoveredAssetModels[baseName] = assetPath
+                } else if (lower == "autocaptcha.zip") {
+                    extractOnnxModelsFromZip(assetPath)
                 }
             }
         }
         return discoveredAssetModels
     }
 
+    private fun extractOnnxModelsFromZip(zipAssetPath: String) {
+        runCatching {
+            val extractDir = File(appContext.cacheDir, "autocaptcha_models").apply { mkdirs() }
+            appContext.assets.open(zipAssetPath).use { rawIn ->
+                ZipInputStream(rawIn).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val entryName = entry.name.substringAfterLast('/')
+                        val lower = entryName.lowercase()
+                        if (!entry.isDirectory && (lower.endsWith(".onnx") || lower.endsWith(".ort"))) {
+                            val outFile = File(extractDir, entryName)
+                            if (!outFile.exists() || outFile.length() == 0L) {
+                                outFile.outputStream().use { out -> zis.copyTo(out) }
+                            }
+                            if (outFile.exists() && outFile.length() > 0L) {
+                                val baseName = lower.substringBeforeLast('.')
+                                    .replace("_", " ")
+                                    .replace("-", " ")
+                                    .trim()
+                                discoveredAssetModels[baseName] = outFile.absolutePath
+                                extractedFileModels[outFile.absolutePath] = outFile.absolutePath
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadBundledExtensionScript(): String? {
+        val candidates = listOf("autocaptcha.js", "captcha/autocaptcha.js", "solver.js")
+        for (path in candidates) {
+            val text = runCatching {
+                appContext.assets.open(path).bufferedReader().use { it.readText() }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (text != null) return text
+        }
+        val zipCandidates = listOf("autocaptcha.zip", "captcha/autocaptcha.zip")
+        for (zipPath in zipCandidates) {
+            val found = runCatching {
+                val scripts = mutableListOf<String>()
+                appContext.assets.open(zipPath).use { rawIn ->
+                    ZipInputStream(rawIn).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val name = entry.name.lowercase()
+                            if (!entry.isDirectory && name.endsWith(".js") && !name.contains("background") && !name.contains("popup")) {
+                                val content = zis.bufferedReader().readText()
+                                if (content.isNotBlank()) scripts.add(content)
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                }
+                scripts.takeIf { it.isNotEmpty() }?.joinToString("\n;\n")
+            }.getOrNull()
+            if (!found.isNullOrBlank()) return found
+        }
+        return null
+    }
+
     fun loadModelFromAssets(name: String, assetPath: String): OrtSession? {
         sessions[name]?.let { return it }
         val ortEnv = getOrtEnv() ?: return null
         return runCatching {
-            val modelBytes = appContext.assets.open(assetPath).use { it.readBytes() }
+            val filePath = extractedFileModels[assetPath]
+            val modelBytes = if (filePath != null) {
+                File(filePath).readBytes()
+            } else {
+                appContext.assets.open(assetPath).use { it.readBytes() }
+            }
             val opts = OrtSession.SessionOptions()
             ortEnv.createSession(modelBytes, opts).also { sessions[name] = it }
         }.getOrNull()
