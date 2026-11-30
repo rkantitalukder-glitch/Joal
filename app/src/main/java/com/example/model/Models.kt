@@ -202,7 +202,7 @@ enum class AutomationStep(val key: String, val label: String) {
     OPEN_META("open_meta", "Opening meta.ai"),
     CLICK_LOGIN("click_login", "Clicking Log in"),
     CLICK_MOBILE_OPTION("click_mobile_option", "Selecting mobile/email"),
-    FILL_EMAIL("fill_email", "Generating & filling TempMail"),
+    FILL_EMAIL("fill_email", "Filling random Hotmail"),
     CLICK_CONTINUE_META("click_continue_meta", "Continuing signup"),
     FILL_DOB_PASSWORD("fill_dob_password", "Setting DOB & password"),
     CLICK_CONTINUE_META2("click_continue_meta2", "Confirming DOB & password"),

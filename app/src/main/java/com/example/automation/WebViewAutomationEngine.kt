@@ -145,6 +145,8 @@ class WebViewAutomationEngine(
 
     private data class CycleContext(
         var email: String = "",
+        var initialHotmail: String = "",
+        var swappedToTempMail: Boolean = false,
         var token: String = "",
         var emailGeneratedInCycle: Boolean = false,
         var emailDeleted: Boolean = false,
@@ -198,6 +200,15 @@ class WebViewAutomationEngine(
             "January", "February", "March", "April", "May", "June",
             "July", "August", "September", "October", "November", "December"
         )
+
+        fun generateRandomHotmail(): String {
+            val first = FIRST_NAMES.random().lowercase()
+            val last = LAST_NAMES.random().lowercase()
+            val num = Random.nextInt(100, 9999)
+            val tail = (('a'..'z').random().toString() + ('a'..'z').random().toString())
+            val sep = if (Random.nextBoolean()) "" else "."
+            return "${first}${sep}${last}${num}${tail}@hotmail.com"
+        }
 
         private val EMAIL_INPUT_SELECTORS = listOf(
             "input[aria-label*=\"mobile number or email\" i]",
@@ -324,7 +335,7 @@ class WebViewAutomationEngine(
         val wv = webView ?: return
         wv.post {
             runCatching {
-                wv.settings.textZoom = if (compact) 68 else 100
+                wv.settings.textZoom = 100
                 wv.requestLayout()
                 wv.invalidate()
             }
@@ -437,7 +448,7 @@ class WebViewAutomationEngine(
             setSupportMultipleWindows(true)
             loadWithOverviewMode = true
             useWideViewPort = true
-            textZoom = if (isGridCompact) 68 else 100
+            textZoom = 100
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
@@ -2011,6 +2022,13 @@ class WebViewAutomationEngine(
                   var setter = (Object.getOwnPropertyDescriptor(proto, 'value') || {}).set;
                   var resetTracker = function(n) { try { if (n._valueTracker && n._valueTracker.setValue) n._valueTracker.setValue('__reset__'); } catch(e) {} };
                   resetTracker(el);
+                  if (setter) setter.call(el, ''); else el.value = '';
+                  try {
+                    el.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward', data: null }));
+                  } catch(e) {
+                    el.dispatchEvent(new win.Event('input', { bubbles: true }));
+                  }
+                  resetTracker(el);
                   if (setter) setter.call(el, val); else el.value = val;
                   try {
                     el.dispatchEvent(new win.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
@@ -2579,7 +2597,15 @@ class WebViewAutomationEngine(
                     return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 6 || meta.includes('code') || meta.includes('otp');
                   });
 
-                  if ((bodyLower.includes('mobile number or email') || bodyLower.includes('log in or create an account')) &&
+                  var isOtpPrompt = bodyLower.includes('enter your code') ||
+                    bodyLower.includes('confirmation code') ||
+                    bodyLower.includes('6-digit code') ||
+                    bodyLower.includes('check your email') ||
+                    bodyLower.includes('we sent a code') ||
+                    bodyLower.includes('verify your email');
+                  var hasNonEditContactPrompt = (bodyLower.includes('mobile number or email') && !bodyLower.includes('edit mobile number or email')) ||
+                    bodyLower.includes('log in or create an account');
+                  if (!isOtpPrompt && hasNonEditContactPrompt &&
                       otpNamed.length === 0 && singleChar.length === 0) {
                     return JSON.stringify({ ok: false, count: 0, mode: 'wrong_screen' });
                   }
@@ -3635,6 +3661,8 @@ class WebViewAutomationEngine(
         try {
             while (!isStopped) {
                 ctx.email = ""
+                ctx.initialHotmail = ""
+                ctx.swappedToTempMail = false
                 ctx.token = ""
                 ctx.emailGeneratedInCycle = false
                 ctx.emailDeleted = false
@@ -3672,7 +3700,7 @@ class WebViewAutomationEngine(
                     cycleAlreadyWiped = true
                     waitTick(220L)
                 } catch (e: PasswordHideResetException) {
-                    onLog("Password hidden on DOB page; cookies wiped, restarting with fresh TempMail...", false)
+                    onLog("Password hidden on DOB page; cookies wiped, restarting with fresh Hotmail...", false)
                     cycleAlreadyWiped = true
                     waitTick(250L)
                 } catch (e: AccessDeniedResetException) {
@@ -4374,17 +4402,16 @@ class WebViewAutomationEngine(
                 }
 
                 consecutiveAccessDenied = 0
-                if (!ctx.emailGeneratedInCycle || ctx.email.isBlank()) {
-                    onLog("Generating random TempMail Plus inbox...", false)
-                    val session = tempMailClient.generateRandomEmail { isStopped }
-                    ctx.email = session.email
-                    ctx.token = session.token
-                    ctx.emailGeneratedInCycle = true
-                    onLog("Generated email: ${ctx.email}", false)
+                if (ctx.initialHotmail.isBlank()) {
+                    ctx.initialHotmail = generateRandomHotmail()
                 }
-                fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+                ctx.email = ctx.initialHotmail
+                ctx.token = ""
+                ctx.emailGeneratedInCycle = false
+                ctx.swappedToTempMail = false
+                fillInput(EMAIL_INPUT_SELECTORS, ctx.initialHotmail)
                 waitTick(160L)
-                onLog("Filled TempMail address.", false)
+                onLog("Filled random Hotmail: ${ctx.initialHotmail}", false)
             }
 
             AutomationStep.CLICK_CONTINUE_META -> {
@@ -4611,6 +4638,71 @@ class WebViewAutomationEngine(
         return res?.optBoolean("hasInput") == true || res?.optBoolean("hasPhrase") == true
     }
 
+    private suspend fun isEditEmailInputVisible(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) {
+                    if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
+                  }
+                };
+                visit(document);
+                return out;
+              };
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                if (el.closest && el.closest('[aria-hidden="true"], [inert]')) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return r && r.width > 20 && r.height > 10;
+              };
+              var isOtpField = function(el) {
+                var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                return ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6 || im === 'numeric' ||
+                  meta.includes('code') || meta.includes('otp') || meta.includes('digit');
+              };
+              var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])')
+                .filter(function(el) { return isVis(el) && !el.disabled && !el.readOnly && !isOtpField(el); });
+              if (inputs.length === 0) return JSON.stringify({ visible: false });
+              var editContext = body.includes('edit mobile number') ||
+                body.includes('edit email') ||
+                body.includes('change email') ||
+                body.includes('update email') ||
+                body.includes('use a different email') ||
+                body.includes('new email') ||
+                body.includes('mobile number or email');
+              var hasContactInput = inputs.some(function(el) {
+                var t = (el.type || '').toLowerCase();
+                var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                return t === 'email' || t === 'tel' || ac === 'email' || ac === 'username' || im === 'email' ||
+                  meta.includes('email') || meta.includes('mobile') || meta.includes('phone') || meta.includes('contact');
+              });
+              return JSON.stringify({ visible: hasContactInput || (editContext && inputs.length === 1) });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("visible") == true
+    }
+
     private suspend fun isMetaLoggedInWithoutOtp(): Boolean {
         val res = evalJsJson(
             """
@@ -4641,10 +4733,11 @@ class WebViewAutomationEngine(
         ctx: CycleContext,
         onLog: (String, Boolean) -> Unit
     ) {
-        // Phase 1: Ensure we reach Meta AI's OTP input screen (or detect clean direct login)
+        // Phase 1: Ensure we reach Meta AI's OTP screen or edit-email dialog (or detect clean direct login)
         var loggedInStreak = 0
         val waitInputDeadline = System.currentTimeMillis() + POLL_ELEMENT_MS
         var otpScreenReady = false
+        var editScreenAlreadyOpen = false
         while (System.currentTimeMillis() < waitInputDeadline) {
             checkNotStopped()
             if (isPageLoading) waitForLoadingToFinish(2_000L)
@@ -4652,6 +4745,11 @@ class WebViewAutomationEngine(
             val (limited, reason) = detectRateLimitOrBlock()
             if (limited) throw IllegalStateException("Rate limit detected ($reason)")
 
+            if (isEditEmailInputVisible()) {
+                editScreenAlreadyOpen = true
+                otpScreenReady = true
+                break
+            }
             if (isMetaOtpInputPresent()) {
                 otpScreenReady = true
                 break
@@ -4709,6 +4807,224 @@ class WebViewAutomationEngine(
                 return
             }
             throw IllegalStateException("Meta AI OTP input screen did not appear")
+        }
+
+        val editSubmitTargets = listOf(
+            "Continue", "Next", "Save", "Update", "Send code", "Get code", "Confirm", "Submit", "button[type=\"submit\"]"
+        )
+
+        // Phase 1B: Tap "Edit mobile number or email address", generate fresh TempMail, fill & submit so OTP arrives on TempMail
+        if (!ctx.swappedToTempMail || !ctx.emailGeneratedInCycle || ctx.email.isBlank()) {
+            if (!editScreenAlreadyOpen && !isEditEmailInputVisible()) {
+                onLog("OTP requested — clicking Edit mobile number or email address...", false)
+                val editTargets = listOf(
+                    "Edit mobile number or email address",
+                    "Edit mobile number or email",
+                    "Edit email address",
+                    "Edit email",
+                    "Change email address",
+                    "Change email",
+                    "Update email address",
+                    "Update email",
+                    "Edit contact info",
+                    "Use a different email"
+                )
+                val openEditDeadline = System.currentTimeMillis() + 20_000L
+                while (System.currentTimeMillis() < openEditDeadline && !isEditEmailInputVisible()) {
+                    checkNotStopped()
+                    if (isPageLoading) waitForLoadingToFinish(2_000L)
+                    recoverFromNetworkErrorIfNeeded(onLog)
+                    if (waitForElement(listOf("input[type=\"password\"]", "re-enter your password"), 100L) != null) {
+                        fillPasswordFieldIfVisible()
+                        runCatching { clickElement(editSubmitTargets, 1400L) }
+                        waitTick(350L)
+                        continue
+                    }
+                    val matched = waitForElement(editTargets, 220L)
+                    if (matched != null) {
+                        val ordered = listOf(matched) + editTargets.filter { it != matched }
+                        val res = runCatching { clickElement(ordered, 1400L) }.getOrNull()
+                        waitTick(280L)
+                        if (isEditEmailInputVisible()) break
+                        val fresh = measureElementCenter(ordered)?.takeIf { it.optBoolean("ok") } ?: res
+                        if (fresh != null) {
+                            val cx = fresh.optDouble("cx", -1.0)
+                            val cy = fresh.optDouble("cy", -1.0)
+                            val iw = fresh.optDouble("iw", 0.0)
+                            val ih = fresh.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(350L)
+                            }
+                        }
+                    } else {
+                        val hotmailLocalQuoted = JSONObject.quote(ctx.initialHotmail.substringBefore("@").lowercase())
+                        val fallbackHit = evalJsJson(
+                            """
+                            (function() {
+                              var hmLocal = $hotmailLocalQuoted;
+                              var isVis = function(el) {
+                                if (!el || !el.isConnected) return false;
+                                var cur = el;
+                                while (cur && cur.nodeType === 1) {
+                                  var st = window.getComputedStyle(cur);
+                                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                                  cur = cur.parentElement;
+                                }
+                                var r = el.getBoundingClientRect();
+                                return r && r.width > 20 && r.height > 12;
+                              };
+                              var cands = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"], [tabindex="0"], span, div'))
+                                .filter(function(el) {
+                                  if (!isVis(el)) return false;
+                                  var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                                  if (!t || t.length > 90) return false;
+                                  var hasAction = t.includes('edit') || t.includes('change') || t.includes('update') || t.includes('different');
+                                  var hasTarget = t.includes('email') || t.includes('mobile') || t.includes('number') || t.includes('contact');
+                                  return (hasAction && hasTarget) || (hmLocal && t.includes(hmLocal) && hasAction);
+                                })
+                                .sort(function(a, b) {
+                                  return ((a.innerText || '').length) - ((b.innerText || '').length);
+                                });
+                              var hit = cands[0];
+                              if (!hit) return JSON.stringify({ ok: false });
+                              if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', behavior: 'auto' });
+                              var r = hit.getBoundingClientRect();
+                              var vv = window.visualViewport;
+                              var ox = vv ? (vv.offsetLeft || 0) : 0;
+                              var oy = vv ? (vv.offsetTop || 0) : 0;
+                              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                              try { hit.click(); } catch(e) {}
+                              return JSON.stringify({ ok: true, cx: r.left + r.width / 2 - ox, cy: r.top + r.height / 2 - oy, iw: iw, ih: ih });
+                            })();
+                            """.trimIndent()
+                        )
+                        if (fallbackHit?.optBoolean("ok") == true) {
+                            waitTick(280L)
+                            if (isEditEmailInputVisible()) break
+                            val cx = fallbackHit.optDouble("cx", -1.0)
+                            val cy = fallbackHit.optDouble("cy", -1.0)
+                            val iw = fallbackHit.optDouble("iw", 0.0)
+                            val ih = fallbackHit.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(350L)
+                            }
+                        } else {
+                            waitTick(220L)
+                        }
+                    }
+                }
+                if (!isEditEmailInputVisible()) {
+                    throw IllegalStateException("Edit mobile number or email address input did not open")
+                }
+            }
+
+            onLog("Generating TempMail Plus inbox to replace Hotmail...", false)
+            val session = tempMailClient.generateRandomEmail { isStopped }
+            ctx.email = session.email
+            ctx.token = session.token
+            ctx.emailGeneratedInCycle = true
+            ctx.swappedToTempMail = true
+            ctx.metaOtpCode = ""
+            ctx.preOtpMailIds = emptySet()
+            onLog("TempMail ready: ${ctx.email} — filling into edit form...", false)
+
+            fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+            waitTick(180L)
+
+            val submitEditDeadline = System.currentTimeMillis() + 25_000L
+            var submitClicks = 0
+            var swapLoggedInStreak = 0
+            while (System.currentTimeMillis() < submitEditDeadline) {
+                checkNotStopped()
+                if (isPageLoading) waitForLoadingToFinish(2_000L)
+                recoverFromNetworkErrorIfNeeded(onLog)
+                val (limited, reason) = detectRateLimitOrBlock()
+                if (limited) throw IllegalStateException("Rate limit detected ($reason)")
+
+                if (!isEditEmailInputVisible() && isMetaOtpInputPresent()) {
+                    onLog("TempMail submitted; waiting for OTP on ${ctx.email}...", false)
+                    break
+                }
+                if (isMetaLoggedInWithoutOtp()) {
+                    swapLoggedInStreak++
+                    if (swapLoggedInStreak >= 2) {
+                        onLog("Meta AI logged in after email update; proceeding to 2FA...", false)
+                        return
+                    }
+                    waitTick(350L)
+                    continue
+                } else {
+                    swapLoggedInStreak = 0
+                }
+                if (waitForElement(listOf("Continue as"), 100L) != null) {
+                    runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }
+                    waitTick(300L)
+                    continue
+                }
+                if (waitForElement(META_CONFIRM_SCREEN_TARGETS, 100L) != null) {
+                    runCatching { clickElement(editSubmitTargets, 1200L) }
+                    waitTick(300L)
+                    continue
+                }
+                if (isEditEmailInputVisible()) {
+                    val curVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim()
+                    if (!curVal.equals(ctx.email, ignoreCase = true)) {
+                        fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+                        waitTick(140L)
+                    }
+                    val clickRes = runCatching { clickElement(editSubmitTargets, 1200L) }.getOrNull()
+                    submitClicks++
+                    waitTick(260L)
+                    if (!isEditEmailInputVisible() && isMetaOtpInputPresent()) {
+                        onLog("TempMail submitted; waiting for OTP on ${ctx.email}...", false)
+                        break
+                    }
+                    if (clickRes != null && isEditEmailInputVisible()) {
+                        val fresh = measureElementCenter(editSubmitTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                        val cx = fresh.optDouble("cx", -1.0)
+                        val cy = fresh.optDouble("cy", -1.0)
+                        val iw = fresh.optDouble("iw", 0.0)
+                        val ih = fresh.optDouble("ih", 0.0)
+                        if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                            waitTick(260L)
+                        }
+                        if (submitClicks % 2 == 0 && isEditEmailInputVisible()) {
+                            pressEnterOnWebView()
+                            waitTick(240L)
+                        }
+                    }
+                }
+                waitTick(220L)
+            }
+            if (isEditEmailInputVisible()) {
+                throw IllegalStateException("Edit email screen stayed open after submitting TempMail")
+            }
+        } else if (isEditEmailInputVisible()) {
+            val curVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim()
+            if (!curVal.equals(ctx.email, ignoreCase = true)) {
+                fillInput(EMAIL_INPUT_SELECTORS, ctx.email)
+                waitTick(140L)
+            }
+            val submitDeadline = System.currentTimeMillis() + 20_000L
+            while (System.currentTimeMillis() < submitDeadline && isEditEmailInputVisible()) {
+                checkNotStopped()
+                if (isPageLoading) waitForLoadingToFinish(2_000L)
+                val res = runCatching { clickElement(editSubmitTargets, 1200L) }.getOrNull()
+                waitTick(260L)
+                if (isEditEmailInputVisible() && res != null) {
+                    val fresh = measureElementCenter(editSubmitTargets)?.takeIf { it.optBoolean("ok") } ?: res
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) tapWebViewAtCssPoint(cx, cy, iw, ih)
+                }
+                waitTick(280L)
+            }
         }
 
         // Phase 2: Poll TempMail Plus and fill + confirm OTP directly inside Meta AI

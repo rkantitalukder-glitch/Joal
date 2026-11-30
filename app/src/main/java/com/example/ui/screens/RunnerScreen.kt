@@ -267,11 +267,56 @@ private class TabWebContainer(
             clipChildren = true
             clipToPadding = true
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                    post { syncWebViewScale() }
+                }
+            }
         }
 
         addView(headerBar)
         addView(divider)
         addView(webSlot)
+    }
+
+    var splitScaleActive: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                syncWebViewScale()
+            }
+        }
+
+    fun syncWebViewScale() {
+        val wv = (0 until webSlot.childCount).firstNotNullOfOrNull { webSlot.getChildAt(it) as? WebView } ?: return
+        val sw = webSlot.width
+        val sh = webSlot.height
+        if (splitScaleActive && sw > 0 && sh > 0) {
+            val targetW = sw * 2
+            val targetH = sh * 2
+            val lp = (wv.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(targetW, targetH)
+            if (lp.width != targetW || lp.height != targetH) {
+                lp.width = targetW
+                lp.height = targetH
+                wv.layoutParams = lp
+            }
+            if (wv.pivotX != 0f) wv.pivotX = 0f
+            if (wv.pivotY != 0f) wv.pivotY = 0f
+            if (wv.scaleX != 0.5f) wv.scaleX = 0.5f
+            if (wv.scaleY != 0.5f) wv.scaleY = 0.5f
+        } else {
+            val lp = (wv.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                wv.layoutParams = lp
+            }
+            if (wv.pivotX != 0f) wv.pivotX = 0f
+            if (wv.pivotY != 0f) wv.pivotY = 0f
+            if (wv.scaleX != 1f) wv.scaleX = 1f
+            if (wv.scaleY != 1f) wv.scaleY = 1f
+        }
     }
 
     private fun createActionChip(
@@ -340,6 +385,7 @@ private class TabWebContainer(
         wipeBtn.isEnabled = !tab.isRunning
         wipeBtn.alpha = if (tab.isRunning) 0.35f else 1f
         focusBtn.text = if (isSplitView) "Zoom" else "Grid"
+        splitScaleActive = isSplitView
     }
 
     private fun colorMix(color: Int, alphaFraction: Float): Int {
@@ -1188,6 +1234,7 @@ fun RunnerScreen(
                                 )
                             }
                             container.webSlot.addView(freshWv)
+                            container.syncWebViewScale()
                             host.webViews[idx] = freshWv
                             onAttachWebView(idx, freshWv)
                             freshWv.onResume()

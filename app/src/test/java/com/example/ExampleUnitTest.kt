@@ -112,4 +112,17 @@ class ExampleUnitTest {
         assertTrue((tab0Pool intersect tab1Pool).isEmpty())
         assertTrue((tab2Pool intersect tab3Pool).isEmpty())
     }
+
+    @Test
+    fun `random hotmail generator produces valid unique lowercase hotmail addresses`() {
+        val generated = (1..40).map { com.example.automation.WebViewAutomationEngine.generateRandomHotmail() }
+        generated.forEach { email ->
+            assertEquals(email, email.lowercase())
+            assertTrue("Expected @hotmail.com suffix: $email", email.endsWith("@hotmail.com"))
+            val local = email.substringBefore("@")
+            assertTrue("Local part too short: $email", local.length >= 8)
+            assertTrue("Invalid email characters: $email", local.all { it.isLetterOrDigit() || it == '.' })
+        }
+        assertTrue("Expected mostly unique Hotmail addresses", generated.toSet().size >= 38)
+    }
 }
