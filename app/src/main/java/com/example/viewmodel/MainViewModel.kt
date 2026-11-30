@@ -240,7 +240,7 @@ class MainViewModel(
                 if (!_tabStates.value[idx].isRunning) {
                     startTab(idx, cleanPwd, country)
                     if (idx < engines.lastIndex) {
-                        delay(1050L)
+                        delay(1250L)
                     }
                 }
             }

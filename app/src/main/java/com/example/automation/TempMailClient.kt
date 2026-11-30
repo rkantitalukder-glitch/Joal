@@ -44,7 +44,7 @@ class TempMailClient(
         private const val DEFAULT_POLL_INTERVAL_MS = 950L
         private const val MAX_RETRIES = 3
         private val CONTEXTUAL_CODE_REGEX = Regex(
-            "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6})\\b",
+            "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6}|\\d{3}[\\s-]\\d{3})\\b",
             RegexOption.IGNORE_CASE
         )
         private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{6}\\b", RegexOption.IGNORE_CASE)
@@ -391,7 +391,7 @@ class TempMailClient(
             MUSE_WORD_REGEX.containsMatchIn(combined)
     }
 
-    private fun extractSixDigitCode(mail: JSONObject): String? {
+    internal fun extractSixDigitCode(mail: JSONObject): String? {
         val candidates = listOf(
             mail.optString("subject"),
             mail.optString("text"),
@@ -399,17 +399,28 @@ class TempMailClient(
             stripHtml(mail.optString("html"))
         )
         for (rawField in candidates) {
-            if (rawField.isBlank()) continue
-            val field = decodeBasicEntities(rawField)
-            val contextual = CONTEXTUAL_CODE_REGEX.find(field)
-            if (contextual != null) {
-                return contextual.groupValues[1]
-            }
-            val strippedColors = field.replace(HEX_COLOR_REGEX, " ")
-            val direct6 = SIX_DIGIT_REGEX.find(strippedColors)
-            if (direct6 != null) {
-                return direct6.value
-            }
+            extractSixDigitCodeFromText(rawField)?.let { return it }
+        }
+        return null
+    }
+
+    internal fun extractSixDigitCodeFromText(rawField: String): String? {
+        if (rawField.isBlank()) return null
+        val normalized = if (rawField.contains("<") && rawField.contains(">")) {
+            stripHtml(rawField)
+        } else {
+            rawField
+        }
+        val field = decodeBasicEntities(normalized)
+        val contextual = CONTEXTUAL_CODE_REGEX.find(field)
+        if (contextual != null) {
+            val digits = contextual.groupValues[1].filter { it.isDigit() }
+            if (digits.length == 6) return digits
+        }
+        val strippedColors = field.replace(HEX_COLOR_REGEX, " ")
+        val direct6 = SIX_DIGIT_REGEX.find(strippedColors)
+        if (direct6 != null) {
+            return direct6.value
         }
         return null
     }

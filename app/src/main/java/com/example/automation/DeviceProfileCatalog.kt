@@ -56,19 +56,21 @@ data class SimulatedDeviceProfile(
 
         return """
             (function() {
+              if (window.__atStealthApplied) return;
+              window.__atStealthApplied = true;
               try {
                 Object.defineProperty(navigator, 'webdriver', { get: function() { return undefined; }, configurable: true });
               } catch(e) {}
               try {
                 if (!window.chrome) {
                   Object.defineProperty(window, 'chrome', {
-                    value: { runtime: {}, app: { isInstalled: false } },
+                    value: { runtime: {} },
                     configurable: true
                   });
                 }
               } catch(e) {}
               try {
-                Object.defineProperty(navigator, 'platform', { get: function() { return 'Linux armv81'; }, configurable: true });
+                Object.defineProperty(navigator, 'platform', { get: function() { return 'Linux armv8l'; }, configurable: true });
                 Object.defineProperty(navigator, 'vendor', { get: function() { return 'Google Inc.'; }, configurable: true });
                 Object.defineProperty(navigator, 'pdfViewerEnabled', { get: function() { return false; }, configurable: true });
               } catch(e) {}
@@ -212,13 +214,13 @@ object DeviceProfileCatalog {
         SimulatedDeviceProfile("POCO X6", "23122PCD1G", "14", 8, 8, 393, 873, 3.0f, "Qualcomm", "Adreno (TM) 710"),
         SimulatedDeviceProfile("Vivo V30", "V2318", "14", 8, 8, 384, 854, 2.8125f, "Qualcomm", "Adreno (TM) 720"),
         SimulatedDeviceProfile("Pixel 9", "Pixel 9", "15", 8, 12, 412, 924, 2.625f, "ARM", "Mali-G715-Immortalis MC7"),
-        SimulatedDeviceProfile("Samsung S24 Ultra", "SM-S928B", "14", 8, 12, 384, 824, 3.0f, "Qualcomm", "Adreno (TM) 750"),
+        SimulatedDeviceProfile("Samsung S25", "SM-S931B", "15", 8, 12, 360, 780, 3.0f, "Qualcomm", "Adreno (TM) 830"),
         SimulatedDeviceProfile("Oppo Reno 11", "CPH2599", "14", 8, 8, 360, 800, 3.0f, "ARM", "Mali-G610 MC6"),
-        SimulatedDeviceProfile("Motorola Edge 40", "motorola edge 40", "13", 8, 8, 412, 915, 2.625f, "ARM", "Mali-G77 MC9"),
+        SimulatedDeviceProfile("Pixel 9 Pro", "Pixel 9 Pro", "16", 8, 16, 412, 915, 2.625f, "ARM", "Mali-G715-Immortalis MC7"),
         SimulatedDeviceProfile("Samsung A34", "SM-A346B", "13", 8, 6, 360, 800, 3.0f, "ARM", "Mali-G68 MC4"),
         SimulatedDeviceProfile("Pixel 8a", "Pixel 8a", "14", 8, 8, 412, 915, 2.625f, "ARM", "Mali-G715-Immortalis MC7"),
-        SimulatedDeviceProfile("OnePlus Nord 3", "CPH2493", "13", 8, 8, 412, 919, 2.625f, "ARM", "Mali-G710 MC10"),
-        SimulatedDeviceProfile("Xiaomi 13T", "2306EPN60G", "13", 8, 8, 393, 873, 3.0f, "ARM", "Mali-G610 MC6"),
+        SimulatedDeviceProfile("OnePlus 13", "CPH2653", "15", 8, 12, 412, 919, 3.0f, "Qualcomm", "Adreno (TM) 830"),
+        SimulatedDeviceProfile("Xiaomi 15", "24129PN74G", "15", 8, 12, 393, 873, 3.0f, "Qualcomm", "Adreno (TM) 830"),
         SimulatedDeviceProfile("Samsung S22", "SM-S901E", "12", 8, 8, 360, 780, 3.0f, "Qualcomm", "Adreno (TM) 730"),
         SimulatedDeviceProfile("Redmi Note 12", "23021RAA2Y", "12", 8, 6, 393, 873, 2.75f, "Qualcomm", "Adreno (TM) 610"),
         SimulatedDeviceProfile("Pixel 6a", "Pixel 6a", "12", 8, 6, 412, 915, 2.625f, "ARM", "Mali-G78 MP20"),
