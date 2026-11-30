@@ -83,6 +83,7 @@ class ExampleUnitTest {
             val profilesAtRot = (0..3).map { tab -> DeviceProfileCatalog.profileFor(tab, rot) }
             assertEquals(4, profilesAtRot.map { it.id }.toSet().size)
             assertEquals(4, profilesAtRot.map { it.model }.toSet().size)
+            assertEquals(4, profilesAtRot.map { it.glRenderer }.toSet().size)
 
             profilesAtRot.forEach { profile ->
                 val ua = profile.buildUserAgent("134.0.6998.135")
@@ -91,18 +92,23 @@ class ExampleUnitTest {
                 assertTrue(ua.contains("Chrome/134.0.6998.135"))
                 val stealth = profile.buildDocumentStartStealthJs("134.0.6998.135", "134", sessionSeed = rot + 100)
                 assertFalse("Platform typo check failed", stealth.contains("Linux armv81"))
+                assertFalse("Must not leak chrome.runtime on mobile Chrome", stealth.contains("runtime: {}"))
+                assertFalse("Must not return undefined for webdriver", stealth.contains("return undefined"))
+                assertTrue(stealth.contains("Navigator.prototype"))
+                assertTrue(stealth.contains("Screen.prototype"))
+                assertTrue(stealth.contains("Function.prototype"))
                 assertTrue(stealth.contains(profile.model))
                 assertTrue(stealth.contains("window.__atStealthApplied"))
             }
         }
-        val tab0Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(0, rot).id }.toSet()
-        val tab1Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(1, rot).id }.toSet()
-        val tab2Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(2, rot).id }.toSet()
-        val tab3Pool = (0..5).map { rot -> DeviceProfileCatalog.profileFor(3, rot).id }.toSet()
-        assertEquals(6, tab0Pool.size)
-        assertEquals(6, tab1Pool.size)
-        assertEquals(6, tab2Pool.size)
-        assertEquals(6, tab3Pool.size)
+        val tab0Pool = (0..6).map { rot -> DeviceProfileCatalog.profileFor(0, rot).id }.toSet()
+        val tab1Pool = (0..6).map { rot -> DeviceProfileCatalog.profileFor(1, rot).id }.toSet()
+        val tab2Pool = (0..6).map { rot -> DeviceProfileCatalog.profileFor(2, rot).id }.toSet()
+        val tab3Pool = (0..6).map { rot -> DeviceProfileCatalog.profileFor(3, rot).id }.toSet()
+        assertEquals(7, tab0Pool.size)
+        assertEquals(7, tab1Pool.size)
+        assertEquals(7, tab2Pool.size)
+        assertEquals(7, tab3Pool.size)
         assertTrue((tab0Pool intersect tab1Pool).isEmpty())
         assertTrue((tab2Pool intersect tab3Pool).isEmpty())
     }

@@ -172,6 +172,11 @@ class WebViewAutomationEngine(
 
     companion object {
         private val sharedCookieWipeMutex = Mutex()
+        private val metaEntryMutex = Mutex()
+        @Volatile
+        private var lastMetaEntryAtMs = 0L
+        @Volatile
+        private var lastGlobalAccessDeniedAtMs = 0L
         private const val MAX_STEP_RETRIES = 4
         private const val MAX_PASSWORD_HIDE_RESETS = 3
         private const val POLL_ELEMENT_MS = 22_000L
@@ -335,6 +340,45 @@ class WebViewAutomationEngine(
         }
     }
 
+    @SuppressLint("RequiresFeature")
+    private fun applyDeviceIdentityToSettings(wv: WebView, registerDocumentStart: Boolean) {
+        val (chromeFull, chromeMajor) = getChromeVersions(wv.context)
+        wv.settings.userAgentString = activeDeviceProfile.buildUserAgent(chromeFull)
+        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST) }.getOrDefault(false)) {
+            runCatching {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
+            }
+        }
+        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA) }.getOrDefault(false)) {
+            runCatching {
+                val includeFormFactors = runCatching {
+                    WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS)
+                }.getOrDefault(false)
+                val metadata = activeDeviceProfile.buildUserAgentMetadata(
+                    chromeFullVersion = chromeFull,
+                    chromeMajorVersion = chromeMajor,
+                    includeFormFactors = includeFormFactors
+                )
+                WebSettingsCompat.setUserAgentMetadata(wv.settings, metadata)
+            }
+        }
+        if (registerDocumentStart &&
+            runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
+        ) {
+            runCatching {
+                stealthScriptHandler?.remove()
+                val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(
+                    chromeFullVersion = chromeFull,
+                    chromeMajorVersion = chromeMajor,
+                    sessionSeed = sessionSeed
+                )
+                stealthScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, stealthJs, setOf("*"))
+                stealthRegisteredWebView = wv
+                documentStartStealthActive = true
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     fun attachWebView(
         wv: WebView,
@@ -342,7 +386,6 @@ class WebViewAutomationEngine(
         onRendererGone: () -> Unit = {}
     ) {
         val wasRecovering = rendererGone || intentionalRebuildInProgress || (!isStopped && lastTargetUrl.isNotBlank())
-        webView = wv
         rendererGone = false
         lastMainFrameError = null
         lastMainFrameHttpStatus = 0
@@ -403,29 +446,8 @@ class WebViewAutomationEngine(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 isAlgorithmicDarkeningAllowed = false
             }
-            userAgentString = buildCleanMobileUserAgent(wv.context)
         }
-        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST) }.getOrDefault(false)) {
-            runCatching {
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
-            }
-        }
-        if (stealthRegisteredWebView !== wv &&
-            runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
-        ) {
-            runCatching {
-                stealthScriptHandler?.remove()
-                val (chromeFull, chromeMajor) = getChromeVersions(wv.context)
-                val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(
-                    chromeFullVersion = chromeFull,
-                    chromeMajorVersion = chromeMajor,
-                    sessionSeed = sessionSeed
-                )
-                stealthScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, stealthJs, setOf("*"))
-                stealthRegisteredWebView = wv
-                documentStartStealthActive = true
-            }
-        }
+        applyDeviceIdentityToSettings(wv, registerDocumentStart = stealthRegisteredWebView !== wv)
         applyRendererPriority(wv, important = !isStopped)
         activeCookieManager().apply {
             setAcceptCookie(true)
@@ -479,6 +501,8 @@ class WebViewAutomationEngine(
             ): Boolean {
                 val mainWv = view ?: return false
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val openerRef = mainWv.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    ?: "https://www.meta.ai/"
                 val tempWv = WebView(mainWv.context).apply {
                     val activeProfName = activeProfileName ?: tabProfile?.name ?: profileName?.trim()?.takeIf { it.isNotEmpty() }
                     if (multiProfileActive && activeProfName != null) {
@@ -486,10 +510,12 @@ class WebViewAutomationEngine(
                     }
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.userAgentString = buildCleanMobileUserAgent(mainWv.context)
-                    if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST) }.getOrDefault(false)) {
+                    applyDeviceIdentityToSettings(this, registerDocumentStart = false)
+                    if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)) {
                         runCatching {
-                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                            val (chromeFull, chromeMajor) = getChromeVersions(mainWv.context)
+                            val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(chromeFull, chromeMajor, sessionSeed)
+                            WebViewCompat.addDocumentStartJavaScript(this, stealthJs, setOf("*"))
                         }
                     }
                     activeCookieManager().setAcceptThirdPartyCookies(this, true)
@@ -499,7 +525,7 @@ class WebViewAutomationEngine(
                             if (!redirected && !u.isNullOrBlank() && (u.startsWith("http://") || u.startsWith("https://"))) {
                                 redirected = true
                                 mainWv.post {
-                                    mainWv.loadUrl(u)
+                                    mainWv.loadUrl(u, mapOf("Referer" to openerRef))
                                 }
                                 post {
                                     stopLoading()
@@ -551,11 +577,6 @@ class WebViewAutomationEngine(
                             activeDeviceProfile.buildDocumentStartStealthJs(chromeFull, chromeMajor, sessionSeed),
                             null
                         )
-                    } else {
-                        wvRef.evaluateJavascript(
-                            "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}",
-                            null
-                        )
                     }
                 }
                 if (!url.isNullOrBlank()) {
@@ -573,11 +594,6 @@ class WebViewAutomationEngine(
                         val (chromeFull, chromeMajor) = getChromeVersions(wvRef.context)
                         wvRef.evaluateJavascript(
                             activeDeviceProfile.buildDocumentStartStealthJs(chromeFull, chromeMajor, sessionSeed),
-                            null
-                        )
-                    } else {
-                        wvRef.evaluateJavascript(
-                            "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}",
                             null
                         )
                     }
@@ -628,6 +644,7 @@ class WebViewAutomationEngine(
                 return true
             }
         }
+        webView = wv
         if (!wasRecovering && (wv.url.isNullOrBlank() || wv.url == "about:blank")) {
             val tabOffsetMs = ((profileName?.lastOrNull()?.digitToIntOrNull() ?: 1) - 1).coerceIn(0, 3) * 140L
             wv.postDelayed({
@@ -796,19 +813,29 @@ class WebViewAutomationEngine(
             if (curWv != null) {
                 withContext(Dispatchers.Main) {
                     runCatching {
-                        curWv.settings.userAgentString = buildCleanMobileUserAgent(curWv.context)
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                            stealthScriptHandler?.remove()
-                            val (chromeFull, chromeMajor) = getChromeVersions(curWv.context)
-                            val stealthJs = activeDeviceProfile.buildDocumentStartStealthJs(chromeFull, chromeMajor, sessionSeed)
-                            stealthScriptHandler = WebViewCompat.addDocumentStartJavaScript(curWv, stealthJs, setOf("*"))
-                            stealthRegisteredWebView = curWv
-                        }
+                        applyDeviceIdentityToSettings(curWv, registerDocumentStart = true)
                     }
                 }
             }
         }
         onLog("Device rotated to $label with fresh browser profile.", false)
+    }
+
+    private suspend fun acquireMetaEntrySlot(afterAccessDenied: Boolean) {
+        metaEntryMutex.withLock {
+            checkNotStopped()
+            val now = System.currentTimeMillis()
+            val recentGlobalDenial = (now - lastGlobalAccessDeniedAtMs) < 45_000L
+            val requiredGapMs = when {
+                afterAccessDenied || recentGlobalDenial -> 4_500L
+                else -> 2_200L
+            }
+            val elapsed = now - lastMetaEntryAtMs
+            if (lastMetaEntryAtMs > 0L && elapsed < requiredGapMs) {
+                waitTick((requiredGapMs - elapsed) + Random.nextLong(120L, 420L))
+            }
+            lastMetaEntryAtMs = System.currentTimeMillis()
+        }
     }
 
     suspend fun wipeSessionAndCookies(
@@ -1085,7 +1112,11 @@ class WebViewAutomationEngine(
         }
     }
 
-    private suspend fun navigateAndWait(url: String, settleMs: Long = 130L): String {
+    private suspend fun navigateAndWait(
+        url: String,
+        settleMs: Long = 130L,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String {
         checkNotStopped()
         lastTargetUrl = url
         waitForNetworkIfOffline(null)
@@ -1096,6 +1127,13 @@ class WebViewAutomationEngine(
         val isMetaFamilyTarget = targetHost.contains("meta.") || targetHost.contains("facebook.")
         var startMs = System.currentTimeMillis()
         var retriedLoad = 0
+        val loadWithHeaders: (WebView) -> Unit = { targetWv ->
+            if (extraHeaders.isNotEmpty()) {
+                targetWv.loadUrl(url, extraHeaders)
+            } else {
+                targetWv.loadUrl(url)
+            }
+        }
         withContext(Dispatchers.Main) {
             isPageLoading = true
             lastLoadProgress = 5
@@ -1103,7 +1141,7 @@ class WebViewAutomationEngine(
             lastMainFrameHttpStatus = 0
             wv.onResume()
             wv.evaluateJavascript("try{window.onbeforeunload=null;}catch(e){}", null)
-            wv.loadUrl(url)
+            loadWithHeaders(wv)
         }
         delay(60)
         val deadline = System.currentTimeMillis() + 24_000L
@@ -1117,7 +1155,7 @@ class WebViewAutomationEngine(
                     lastMainFrameError = null
                     lastMainFrameHttpStatus = 0
                     recovered.onResume()
-                    recovered.loadUrl(url)
+                    loadWithHeaders(recovered)
                 }
                 startMs = System.currentTimeMillis()
                 delay(90)
@@ -1129,7 +1167,7 @@ class WebViewAutomationEngine(
                     isPageLoading = true
                     lastMainFrameError = null
                     lastMainFrameHttpStatus = 0
-                    curWv.loadUrl(url)
+                    loadWithHeaders(curWv)
                 }
                 startMs = System.currentTimeMillis()
                 delay(120)
@@ -1142,7 +1180,7 @@ class WebViewAutomationEngine(
                     isPageLoading = true
                     lastMainFrameError = null
                     lastMainFrameHttpStatus = 0
-                    curWv.loadUrl(url)
+                    loadWithHeaders(curWv)
                 }
                 startMs = System.currentTimeMillis()
                 delay(180)
@@ -2321,13 +2359,18 @@ class WebViewAutomationEngine(
     private suspend fun tapWebViewAtCssPoint(cx: Double, cy: Double, innerW: Double, innerH: Double) {
         var wv = webView ?: runCatching { awaitMountedWebView(2_000L) }.getOrNull() ?: return
         if (innerW <= 0.0 || innerH <= 0.0) return
+        val jitterX = (Random.nextFloat() - 0.5f) * 2.2f
+        val jitterY = (Random.nextFloat() - 0.5f) * 2.2f
+        val touchPressure = 0.56f + Random.nextFloat() * 0.24f
+        val touchMajorPx = 14f + Random.nextFloat() * 7f
+        val touchMinorPx = touchMajorPx * (0.86f + Random.nextFloat() * 0.14f)
         var coords = withContext(Dispatchers.Main) {
             if (wv.width < 10 || wv.height < 10) return@withContext null
             wv.isFocusable = true
             wv.isFocusableInTouchMode = true
             if (!wv.hasFocus()) wv.requestFocus()
-            val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(2f, (wv.width - 2).toFloat())
-            val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(2f, (wv.height - 2).toFloat())
+            val x = ((cx * (wv.width.toDouble() / innerW)).toFloat() + jitterX).coerceIn(2f, (wv.width - 2).toFloat())
+            val y = ((cy * (wv.height.toDouble() / innerH)).toFloat() + jitterY).coerceIn(2f, (wv.height - 2).toFloat())
             x to y
         }
         if (coords == null) {
@@ -2336,8 +2379,8 @@ class WebViewAutomationEngine(
             coords = withContext(Dispatchers.Main) {
                 if (wv.width < 10 || wv.height < 10) return@withContext null
                 if (!wv.hasFocus()) wv.requestFocus()
-                val x = (cx * (wv.width.toDouble() / innerW)).toFloat().coerceIn(2f, (wv.width - 2).toFloat())
-                val y = (cy * (wv.height.toDouble() / innerH)).toFloat().coerceIn(2f, (wv.height - 2).toFloat())
+                val x = ((cx * (wv.width.toDouble() / innerW)).toFloat() + jitterX).coerceIn(2f, (wv.width - 2).toFloat())
+                val y = ((cy * (wv.height.toDouble() / innerH)).toFloat() + jitterY).coerceIn(2f, (wv.height - 2).toFloat())
                 x to y
             } ?: return
         }
@@ -2353,10 +2396,10 @@ class WebViewAutomationEngine(
                 MotionEvent.PointerCoords().apply {
                     x = coords.first
                     y = coords.second
-                    pressure = 1.0f
-                    size = 1.0f
-                    touchMajor = 12f
-                    touchMinor = 12f
+                    pressure = touchPressure
+                    size = 0.72f
+                    touchMajor = touchMajorPx
+                    touchMinor = touchMinorPx
                 }
             )
             val down = MotionEvent.obtain(
@@ -2378,7 +2421,7 @@ class WebViewAutomationEngine(
             wv.dispatchTouchEvent(down)
             down.recycle()
         }
-        delay(42)
+        delay(Random.nextLong(38L, 68L))
         withContext(Dispatchers.Main) {
             val upTime = SystemClock.uptimeMillis()
             val props = arrayOf(
@@ -2391,10 +2434,10 @@ class WebViewAutomationEngine(
                 MotionEvent.PointerCoords().apply {
                     x = coords.first
                     y = coords.second
-                    pressure = 1.0f
-                    size = 1.0f
-                    touchMajor = 12f
-                    touchMinor = 12f
+                    pressure = touchPressure
+                    size = 0.72f
+                    touchMajor = touchMajorPx
+                    touchMinor = touchMinorPx
                 }
             )
             val up = MotionEvent.obtain(
@@ -3634,10 +3677,11 @@ class WebViewAutomationEngine(
                     waitTick(250L)
                 } catch (e: AccessDeniedResetException) {
                     consecutiveAccessDenied++
+                    lastGlobalAccessDeniedAtMs = System.currentTimeMillis()
                     runCatching { clickElement(listOf("OK", "Ok"), 400L) }
-                    val cooldownMs = (1400L * consecutiveAccessDenied).coerceAtMost(8500L) +
-                        (tabNumber - 1) * 750L +
-                        Random.nextLong(250L, 750L)
+                    val cooldownMs = (2_400L * consecutiveAccessDenied).coerceAtMost(14_000L) +
+                        (tabNumber - 1) * 900L +
+                        Random.nextLong(350L, 950L)
                     onLog(
                         "Access Denied (#$consecutiveAccessDenied on ${activeDeviceProfile.id}) — clearing all cookies, rotating device & restarting from Home...",
                         true
@@ -3775,14 +3819,32 @@ class WebViewAutomationEngine(
                     wipeSessionAndCookies(loadStandbyAfterWipe = false)
                 }
                 cycleAlreadyWiped = false
-                if (consecutiveAccessDenied >= 1) {
+                acquireMetaEntrySlot(afterAccessDenied = consecutiveAccessDenied > 0)
+
+                val metaCookies = runCatching { activeCookieManager().getCookie("https://www.meta.ai") }.getOrNull().orEmpty()
+                if (consecutiveAccessDenied >= 1 || metaCookies.isBlank()) {
                     onLog("[${activeDeviceProfile.id}] Warming Meta session before meta.ai...", false)
-                    navigateAndWait("https://www.meta.com/", 220L)
-                    waitTick(350L)
+                    runCatching {
+                        navigateAndWait("https://www.meta.com/", 280L)
+                        val warmCookie = waitForElement(
+                            listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
+                            450L
+                        )
+                        if (warmCookie != null) {
+                            runCatching { clickElement(listOf(warmCookie), 700L) }
+                            waitTick(260L)
+                        }
+                        evalJs("try{window.scrollBy({top:80,behavior:'smooth'});}catch(e){}")
+                        waitTick(Random.nextLong(420L, 780L))
+                    }
                 }
                 val entryUrl = if (consecutiveAccessDenied % 2 == 1) "https://meta.ai/" else "https://www.meta.ai/"
                 onLog("[${activeDeviceProfile.id}] Opening $entryUrl...", false)
-                navigateAndWait(entryUrl, 160L)
+                navigateAndWait(
+                    entryUrl,
+                    240L,
+                    extraHeaders = mapOf("Referer" to "https://www.meta.com/")
+                )
                 val (limited, reason) = detectRateLimitOrBlock()
                 if (limited) throw IllegalStateException("Rate limit detected ($reason)")
                 val ready = waitForElement(
@@ -3800,8 +3862,9 @@ class WebViewAutomationEngine(
                     ),
                     LONG_POLL_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
-                consecutiveAccessDenied = 0
-                waitTick(50L)
+                // Allow meta.ai telemetry/cookie scripts (_js_datr) to settle naturally before navigating to auth.meta.com
+                runCatching { evalJs("try{window.scrollBy(0,48);setTimeout(function(){window.scrollBy(0,-48);},180);}catch(e){}") }
+                waitTick(Random.nextLong(550L, 950L))
                 onLog("Loaded meta.ai ($ready ready).", false)
             }
 
@@ -3838,6 +3901,8 @@ class WebViewAutomationEngine(
                     "লগ ইন বা সাইন আপ"
                 ) + strictAuthEmailInputs
                 if (waitForElement(nextTargets, 250L) != null) return
+
+                acquireMetaEntrySlot(afterAccessDenied = consecutiveAccessDenied > 0)
 
                 val overlayDismissTargets = listOf(
                     "Decline optional cookies",
@@ -3941,8 +4006,8 @@ class WebViewAutomationEngine(
                     var resolvedHref = ""
                     var usedText = "Log in"
 
-                    if (tapAttempt % 2 == 0) {
-                        // Even attempts: pure native finger touch FIRST (triggers trusted user activation without synthetic click debounce)
+                    if (tapAttempt % 2 == 1) {
+                        // Odd attempts (starting with 1): pure native finger touch FIRST (preserves user activation + Referer)
                         var targetBox = measureElementCenter(loginTargets)
                         if (targetBox == null || !targetBox.optBoolean("ok")) {
                             val menuBtn = runCatching { clickElement(menuTargets, 900L) }.getOrNull()
@@ -3969,8 +4034,8 @@ class WebViewAutomationEngine(
                             if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                                 tapWebViewAtCssPoint(cx, cy, iw, ih)
                                 onLog("Tapped Login ($usedText) [try $tapAttempt/6].", false)
-                                waitTick(420L)
-                                if (waitForElement(nextTargets, 850L) != null) {
+                                waitTick(480L)
+                                if (waitForElement(nextTargets, 950L) != null) {
                                     opened = true
                                     break
                                 }
@@ -3979,19 +4044,17 @@ class WebViewAutomationEngine(
                                 waitForElement(loginTargets, 140L) != null
                             ) {
                                 runCatching { clickElement(loginTargets, 1400L) }
-                                waitTick(350L)
-                                if (waitForElement(nextTargets, 750L) != null) {
+                                waitTick(380L)
+                                if (waitForElement(nextTargets, 850L) != null) {
                                     opened = true
                                     break
                                 }
-                                pressEnterOnWebView()
-                                waitTick(450L)
                             }
                         } else {
                             waitTick(350L)
                         }
                     } else {
-                        // Odd attempts: DOM/React clickElement first, then fresh-coordinate finger tap + Enter if still on meta.ai
+                        // Even attempts: DOM/React clickElement first, then fresh-coordinate finger tap + Enter if still on meta.ai
                         var clickRes = runCatching { clickElement(loginTargets, 1800L) }.getOrNull()
                         if (clickRes == null) {
                             val menuBtn = runCatching { clickElement(menuTargets, 900L) }.getOrNull()
@@ -4012,8 +4075,8 @@ class WebViewAutomationEngine(
                             resolvedHref = clickRes.optString("href")
                             usedText = clickRes.optString("text").ifBlank { "Log in" }
                             onLog("Clicked Login ($usedText) [try $tapAttempt/6].", false)
-                            waitTick(280L)
-                            if (waitForElement(nextTargets, 750L) != null) {
+                            waitTick(320L)
+                            if (waitForElement(nextTargets, 850L) != null) {
                                 opened = true
                                 break
                             }
@@ -4031,7 +4094,7 @@ class WebViewAutomationEngine(
                                     tapWebViewAtCssPoint(cx, cy, iw, ih)
                                     waitTick(600L)
                                 }
-                                if (waitForElement(nextTargets, 900L) != null) {
+                                if (waitForElement(nextTargets, 950L) != null) {
                                     opened = true
                                     break
                                 }
@@ -4050,11 +4113,14 @@ class WebViewAutomationEngine(
                         break
                     }
                     val curUrlAfter = getWebViewUrl()
-                    if ((resolvedHref.contains("auth.meta.com") || resolvedHref.contains("/login")) &&
+                    // Only perform explicit href redirect as a late fallback (attempts 5-6) and preserve Referer!
+                    if (tapAttempt >= 5 &&
+                        (resolvedHref.contains("auth.meta.com") || resolvedHref.contains("/login")) &&
                         !curUrlAfter.contains("auth.meta.com", ignoreCase = true)
                     ) {
                         val targetNav = if (resolvedHref.startsWith("/")) "https://www.meta.ai$resolvedHref" else resolvedHref
-                        navigateAndWait(targetNav, 500L)
+                        val refUrl = curUrlAfter.takeIf { it.startsWith("http") } ?: "https://www.meta.ai/"
+                        navigateAndWait(targetNav, 500L, extraHeaders = mapOf("Referer" to refUrl))
                         if (waitForElement(nextTargets, 3200L) != null) {
                             opened = true
                             break
@@ -4307,6 +4373,7 @@ class WebViewAutomationEngine(
                     }
                 }
 
+                consecutiveAccessDenied = 0
                 if (!ctx.emailGeneratedInCycle || ctx.email.isBlank()) {
                     onLog("Generating random TempMail Plus inbox...", false)
                     val session = tempMailClient.generateRandomEmail { isStopped }
