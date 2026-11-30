@@ -305,8 +305,8 @@ class MainViewModel(
                 if (idx != tabIndex) {
                     tab
                 } else {
-                    val updatedLogs = if (tab.logs.size >= 120) {
-                        tab.logs.drop(tab.logs.size - 119) + entry
+                    val updatedLogs = if (tab.logs.size >= 60) {
+                        tab.logs.drop(tab.logs.size - 59) + entry
                     } else {
                         tab.logs + entry
                     }

@@ -149,6 +149,13 @@ private class TabWebContainer(
     private val focusBtn: TextView
     private val borderDrawable: GradientDrawable
 
+    private var lastStepText: String? = null
+    private var lastCompletedCount: Int = -1
+    private var lastIsRunning: Boolean? = null
+    private var lastHasError: Boolean? = null
+    private var lastIsSelected: Boolean? = null
+    private var lastIsSplitView: Boolean? = null
+
     private val accentColor: Int = when (tabIndex) {
         0 -> AndroidColor.parseColor("#10B981")
         1 -> AndroidColor.parseColor("#22D3EE")
@@ -352,40 +359,60 @@ private class TabWebContainer(
         isSplitView: Boolean
     ) {
         val stepText = if (tab.isRunning) tab.currentStep.label else "Idle"
-        titleView.text = "T${tabIndex + 1} • $stepText"
-        countPill.text = "${tab.completedCount}"
-
-        (statusDot.background as? GradientDrawable)?.setColor(
-            when {
-                tab.isRunning -> accentColor
-                tab.lastError != null -> AndroidColor.parseColor("#F59E0B")
-                else -> AndroidColor.parseColor("#64748B")
-            }
-        )
-
-        val strokeColor = when {
-            tab.isRunning && isSelected -> accentColor
-            tab.isRunning -> colorMix(accentColor, 0.72f)
-            isSelected -> colorMix(accentColor, 0.55f)
-            else -> AndroidColor.parseColor("#1F2B3E")
+        if (lastStepText != stepText) {
+            lastStepText = stepText
+            titleView.text = "T${tabIndex + 1} • $stepText"
         }
-        borderDrawable.setStroke(
-            context.dpPx(if (tab.isRunning || isSelected) 1.5f else 1f),
-            strokeColor
-        )
+        if (lastCompletedCount != tab.completedCount) {
+            lastCompletedCount = tab.completedCount
+            countPill.text = "${tab.completedCount}"
+        }
 
-        toggleBtn.text = if (tab.isRunning) "Stop" else "Run"
-        (toggleBtn.background as? GradientDrawable)?.setColor(
-            if (tab.isRunning) AndroidColor.parseColor("#4C1D24") else accentFillColor
-        )
-        toggleBtn.setTextColor(
-            if (tab.isRunning) AndroidColor.parseColor("#FCA5A5") else accentColor
-        )
+        val hasError = tab.lastError != null
+        if (lastIsRunning != tab.isRunning || lastHasError != hasError) {
+            (statusDot.background as? GradientDrawable)?.setColor(
+                when {
+                    tab.isRunning -> accentColor
+                    hasError -> AndroidColor.parseColor("#F59E0B")
+                    else -> AndroidColor.parseColor("#64748B")
+                }
+            )
+        }
 
-        wipeBtn.isEnabled = !tab.isRunning
-        wipeBtn.alpha = if (tab.isRunning) 0.35f else 1f
-        focusBtn.text = if (isSplitView) "Zoom" else "Grid"
-        splitScaleActive = isSplitView
+        if (lastIsRunning != tab.isRunning || lastIsSelected != isSelected) {
+            val strokeColor = when {
+                tab.isRunning && isSelected -> accentColor
+                tab.isRunning -> colorMix(accentColor, 0.72f)
+                isSelected -> colorMix(accentColor, 0.55f)
+                else -> AndroidColor.parseColor("#1F2B3E")
+            }
+            borderDrawable.setStroke(
+                context.dpPx(if (tab.isRunning || isSelected) 1.5f else 1f),
+                strokeColor
+            )
+        }
+
+        if (lastIsRunning != tab.isRunning) {
+            toggleBtn.text = if (tab.isRunning) "Stop" else "Run"
+            (toggleBtn.background as? GradientDrawable)?.setColor(
+                if (tab.isRunning) AndroidColor.parseColor("#4C1D24") else accentFillColor
+            )
+            toggleBtn.setTextColor(
+                if (tab.isRunning) AndroidColor.parseColor("#FCA5A5") else accentColor
+            )
+            wipeBtn.isEnabled = !tab.isRunning
+            wipeBtn.alpha = if (tab.isRunning) 0.35f else 1f
+        }
+
+        if (lastIsSplitView != isSplitView) {
+            focusBtn.text = if (isSplitView) "Zoom" else "Grid"
+            splitScaleActive = isSplitView
+        }
+
+        lastIsRunning = tab.isRunning
+        lastHasError = hasError
+        lastIsSelected = isSelected
+        lastIsSplitView = isSplitView
     }
 
     private fun colorMix(color: Int, alphaFraction: Float): Int {
@@ -542,16 +569,20 @@ fun RunnerScreen(
         wasAnyRunning = anyTabRunning
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "runner_status_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.32f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
+    val pulseAlpha = if (anyTabRunning) {
+        val pulseTransition = rememberInfiniteTransition(label = "runner_status_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.32f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 820),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_alpha"
+        ).value
+    } else {
+        1f
+    }
 
     val activeLogs = activeTab.logs
     val lastLog = activeLogs.lastOrNull()

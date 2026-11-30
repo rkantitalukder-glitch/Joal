@@ -63,8 +63,9 @@ class ExampleUnitTest {
         assertEquals(verifyOtpIdx + 1, open2FaIdx)
 
         assertFalse(steps.any { it.key.contains("muse", ignoreCase = true) })
-        assertFalse(steps.any { it.key.contains("checkpoint", ignoreCase = true) })
         assertFalse(steps.any { it.key.contains("waitlist", ignoreCase = true) })
+        assertTrue(steps.contains(AutomationStep.RELOGIN_CHECKPOINT))
+        assertTrue(steps.contains(AutomationStep.MANUAL_CAPTCHA))
     }
 
     @Test

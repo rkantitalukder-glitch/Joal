@@ -1,71 +1,11 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 import kotlin.random.Random
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
-}
-
-enum class LicensePlan(
-    val code: String,
-    val label: String,
-    val durationDays: Long
-) {
-    SEVEN_DAYS("7D", "7 Days", 7L),
-    THIRTY_DAYS("30D", "30 Days", 30L),
-    NINETY_DAYS("90D", "90 Days", 90L),
-    LIFETIME("LIFETIME", "Lifetime", 0L);
-
-    companion object {
-        fun fromCode(code: String): LicensePlan =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: THIRTY_DAYS
-    }
-}
-
-@Keep
-@IgnoreExtraProperties
-data class LicenseRecord(
-    @DocumentId val id: String = "",
-    val keyCode: String = "",
-    val plan: String = "30D",
-    val durationDays: Long = 30L,
-    val status: String = "unused",
-    val maxDevices: Long = 1L,
-    val boundDeviceIds: List<String> = emptyList(),
-    val ownerUid: String = "",
-    val ownerEmail: String = "",
-    val createdByUid: String = "",
-    val expiresAtEpochMs: Long = 0L,
-    val note: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-) {
-    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
-        return status == "active" && expiresAtEpochMs > 0L && nowMs > expiresAtEpochMs
-    }
-
-    fun isUsableOnDevice(deviceId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
-        return status == "active" &&
-            !isExpired(nowMs) &&
-            (boundDeviceIds.contains(deviceId) || boundDeviceIds.size < maxDevices)
-    }
-
-    fun remainingDaysLabel(nowMs: Long = System.currentTimeMillis()): String {
-        if (status == "revoked") return "Revoked"
-        if (status == "unused") return "Unused (${LicensePlan.fromCode(plan).label})"
-        if (expiresAtEpochMs == 0L) return "Lifetime Active"
-        val diffMs = expiresAtEpochMs - nowMs
-        if (diffMs <= 0L) return "Expired"
-        val days = (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(1L)
-        return "$days day(s) left"
-    }
 }
 
 enum class Country2Fa(
@@ -227,7 +167,9 @@ enum class AutomationStep(val key: String, val label: String) {
     CONFIRM_DELETE_EMAIL("confirm_delete_email", "Confirming email deletion"),
     RELOGIN_AFTER_DELETE("relogin_after_delete", "Re-authenticating session"),
     SAVE_CREDENTIALS("save_credentials", "Saving account record"),
-    CLEAR_AND_NEXT("clear_and_next", "Wiping cookies & cooling down")
+    CLEAR_AND_NEXT("clear_and_next", "Wiping cookies & cooling down"),
+    RELOGIN_CHECKPOINT("relogin_checkpoint", "Re-authenticating Meta"),
+    MANUAL_CAPTCHA("manual_captcha", "Solve Captcha manually")
 }
 
 data class SavedAccountRecord(
@@ -260,16 +202,13 @@ data class RunnerTabUiState(
     val logs: List<AutomationLogEntry> = emptyList()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class TelegramChannelConfig(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val channelTitle: String = "AutoTask Official Channel",
     val channelUrl: String = "",
-    val description: String = "Join our Telegram channel for latest APK updates, license keys & support.",
+    val description: String = "Join our Telegram channel for latest APK updates & support.",
     val requireJoinBeforeRun: Boolean = false,
-    val updatedByUid: String = "",
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedByUid: String = ""
 ) {
     fun hasConfiguredChannel(): Boolean = normalizedJoinUrl().isNotBlank()
 

@@ -1294,7 +1294,15 @@ class WebViewAutomationEngine(
               for (var j = 0; j < limits.length; j++) {
                 if (b.includes(limits[j])) return JSON.stringify({ accessDenied: false, limited: true, reason: limits[j] });
               }
-              if (u.includes('/checkpoint/') || u.includes('rate_limit')) {
+              var isHumanOrAuthCheckpoint = u.includes('auth.meta.com') && (
+                u.includes('checkpoint') ||
+                b.includes('confirm that you') ||
+                b.includes('confirm you') ||
+                b.includes('human') ||
+                b.includes('log in with your meta account') ||
+                !!document.querySelector('input[type="checkbox"], [role="checkbox"], iframe[src*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha" i], iframe[src*="arkose" i], .recaptcha-checkbox-border')
+              );
+              if ((u.includes('/checkpoint/') && !isHumanOrAuthCheckpoint) || u.includes('rate_limit')) {
                 return JSON.stringify({ accessDenied: false, limited: true, reason: 'checkpoint:' + u });
               }
               return JSON.stringify({ accessDenied: false, limited: false, reason: '' });
@@ -2557,13 +2565,19 @@ class WebViewAutomationEngine(
                     var r = n.getBoundingClientRect();
                     return r && r.width > 4 && r.height > 4;
                   };
+                  var uLower = (window.location.href || '').toLowerCase();
                   var isLoginContactInput = function(el) {
+                    var tag = (el.tagName || '').toUpperCase();
+                    if (tag === 'TEXTAREA' || el.isContentEditable) return true;
                     var t = (el.type || '').toLowerCase();
                     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
                     var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                    var role = (el.getAttribute('role') || '').toLowerCase();
                     var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                     if (ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6) return false;
                     if (meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit')) return false;
+                    if (role === 'searchbox' || role === 'combobox') return true;
+                    if (meta.includes('ask') || meta.includes('anything') || meta.includes('message') || meta.includes('prompt') || meta.includes('chat') || meta.includes('search') || meta.includes('imagine')) return true;
                     if (t === 'email' || t === 'tel' || ac === 'email' || ac === 'username' || ac === 'tel' || im === 'email') return true;
                     return meta.includes('mobile number') || meta.includes('phone') || meta.includes('email') || meta.includes('username') || meta.includes('contact');
                   };
@@ -2594,7 +2608,7 @@ class WebViewAutomationEngine(
                     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
                     var im = (el.getAttribute('inputmode') || '').toLowerCase();
                     var meta = ((el.name || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
-                    return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 6 || meta.includes('code') || meta.includes('otp');
+                    return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 6 || meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit');
                   });
 
                   var isOtpPrompt = bodyLower.includes('enter your code') ||
@@ -2602,11 +2616,19 @@ class WebViewAutomationEngine(
                     bodyLower.includes('6-digit code') ||
                     bodyLower.includes('check your email') ||
                     bodyLower.includes('we sent a code') ||
-                    bodyLower.includes('verify your email');
+                    bodyLower.includes('verify your email') ||
+                    bodyLower.includes('security code');
+                  var hasChatBarOrLogin = uLower.includes('meta.ai') && !uLower.includes('auth.meta.com') &&
+                    (!!document.querySelector('textarea') || bodyLower.includes('ask anything') || bodyLower.includes('message meta ai') ||
+                      Array.from(document.querySelectorAll('a, button, [role="button"]')).some(function(b) {
+                        var t = (b.innerText || b.textContent || '').trim().toLowerCase();
+                        return t === 'log in' || t === 'sign in';
+                      }));
                   var hasNonEditContactPrompt = (bodyLower.includes('mobile number or email') && !bodyLower.includes('edit mobile number or email')) ||
-                    bodyLower.includes('log in or create an account');
-                  if (!isOtpPrompt && hasNonEditContactPrompt &&
-                      otpNamed.length === 0 && singleChar.length === 0) {
+                    bodyLower.includes('log in or create an account') ||
+                    bodyLower.includes('log in with your meta account');
+                  if (!isOtpPrompt && otpNamed.length === 0 && singleChar.length === 0 &&
+                      (hasNonEditContactPrompt || hasChatBarOrLogin || uLower.includes('/checkpoints'))) {
                     return JSON.stringify({ ok: false, count: 0, mode: 'wrong_screen' });
                   }
 
@@ -2662,12 +2684,15 @@ class WebViewAutomationEngine(
                     return out;
                   };
                   var isLoginContactInput = function(el) {
+                    var tag = (el.tagName || '').toUpperCase();
+                    if (tag === 'TEXTAREA' || el.isContentEditable) return true;
                     var t = (el.type || '').toLowerCase();
                     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
                     var im = (el.getAttribute('inputmode') || '').toLowerCase();
                     var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                     if (ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6) return false;
                     if (meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit')) return false;
+                    if (meta.includes('ask') || meta.includes('anything') || meta.includes('message') || meta.includes('prompt') || meta.includes('chat') || meta.includes('search')) return true;
                     if (t === 'email' || t === 'tel' || ac === 'email' || ac === 'username' || ac === 'tel' || im === 'email') return true;
                     return meta.includes('mobile number') || meta.includes('phone') || meta.includes('email') || meta.includes('username') || meta.includes('contact');
                   };
@@ -2723,15 +2748,23 @@ class WebViewAutomationEngine(
                     return r && r.width > 4 && r.height > 4;
                   };
                   var isLoginContactInput = function(el) {
+                    var tag = (el.tagName || '').toUpperCase();
+                    if (tag === 'TEXTAREA' || el.isContentEditable) return true;
                     var t = (el.type || '').toLowerCase();
                     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
                     var im = (el.getAttribute('inputmode') || '').toLowerCase();
                     var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                     if (ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6) return false;
                     if (meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit')) return false;
+                    if (meta.includes('ask') || meta.includes('anything') || meta.includes('message') || meta.includes('prompt') || meta.includes('chat') || meta.includes('search')) return true;
                     if (t === 'email' || t === 'tel' || ac === 'email' || ac === 'username' || ac === 'tel' || im === 'email') return true;
                     return meta.includes('mobile number') || meta.includes('phone') || meta.includes('email') || meta.includes('username') || meta.includes('contact');
                   };
+                  var uLower2 = (window.location.href || '').toLowerCase();
+                  var bLower2 = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+                  if (uLower2.includes('meta.ai') && !uLower2.includes('auth.meta.com') && !bLower2.includes('enter your code') && !bLower2.includes('confirmation code') && !bLower2.includes('check your email')) {
+                    return 'none';
+                  }
                   var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])')
                     .filter(function(el) { return isRendered(el) && !el.disabled && !el.readOnly && !isLoginContactInput(el); });
                   if (inputs.length === 0) return 'none';
@@ -3684,7 +3717,7 @@ class WebViewAutomationEngine(
                     for (step in steps) {
                         checkNotStopped()
                         onStepChanged(step)
-                        executeStepWithRetry(step, ctx, onLog, onAccountCompleted)
+                        executeStepWithRetry(step, ctx, onStepChanged, onLog, onAccountCompleted)
                         waitTick(25L)
                     }
                     consecutiveRateLimits = 0
@@ -3750,6 +3783,7 @@ class WebViewAutomationEngine(
     private suspend fun executeStepWithRetry(
         step: AutomationStep,
         ctx: CycleContext,
+        onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit,
         onAccountCompleted: suspend (SavedAccountRecord) -> Unit
     ) {
@@ -3757,6 +3791,7 @@ class WebViewAutomationEngine(
         val totalAttempts = MAX_STEP_RETRIES + 1
         for (attempt in 0..MAX_STEP_RETRIES) {
             checkNotStopped()
+            onStepChanged(step)
             try {
                 if (attempt > 0) {
                     val backoff = 400L * attempt + Random.nextLong(100L, 300L)
@@ -3771,7 +3806,7 @@ class WebViewAutomationEngine(
                     val (limited, reason) = detectRateLimitOrBlock()
                     if (limited) throw IllegalStateException("Rate limit detected ($reason)")
                 }
-                runStep(step, ctx, onLog, onAccountCompleted)
+                runStep(step, ctx, onStepChanged, onLog, onAccountCompleted)
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -3793,11 +3828,15 @@ class WebViewAutomationEngine(
     private suspend fun runStep(
         step: AutomationStep,
         ctx: CycleContext,
+        onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit,
         onAccountCompleted: suspend (SavedAccountRecord) -> Unit
     ) {
         when (step) {
-            AutomationStep.IDLE, AutomationStep.STARTING -> Unit
+            AutomationStep.IDLE,
+            AutomationStep.STARTING,
+            AutomationStep.RELOGIN_CHECKPOINT,
+            AutomationStep.MANUAL_CAPTCHA -> Unit
 
             AutomationStep.OPEN_META,
             AutomationStep.CLICK_LOGIN,
@@ -3810,14 +3849,14 @@ class WebViewAutomationEngine(
             AutomationStep.CLICK_CONTINUE_META3,
             AutomationStep.CONFIRM_ACCOUNT_CHECK -> runMetaSignupStep(step, ctx, onLog)
 
-            AutomationStep.VERIFY_META_OTP -> runMetaOtpStep(ctx, onLog)
+            AutomationStep.VERIFY_META_OTP -> runMetaOtpStep(ctx, onStepChanged, onLog)
 
             AutomationStep.OPEN_2FA_URL,
             AutomationStep.CLICK_GET_STARTED,
             AutomationStep.CLICK_SMS_WHATSAPP,
             AutomationStep.CLICK_CONTINUE_2FA,
             AutomationStep.FILL_PHONE_2FA,
-            AutomationStep.CLICK_NEXT_2FA -> runSms2FaStep(step, ctx, onLog)
+            AutomationStep.CLICK_NEXT_2FA -> runSms2FaStep(step, ctx, onStepChanged, onLog)
 
             AutomationStep.OPEN_CONTACT_POINTS,
             AutomationStep.CLICK_ADD_CONTACT,
@@ -4589,6 +4628,7 @@ class WebViewAutomationEngine(
         val res = evalJsJson(
             """
             (function() {
+              var u = (window.location.href || '').toLowerCase();
               var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
               var queryDeep = function(sel) {
                 var out = [];
@@ -4618,20 +4658,41 @@ class WebViewAutomationEngine(
                 return r && r.width > 4 && r.height > 4;
               };
               var isLoginContactInput = function(el) {
+                var tag = (el.tagName || '').toUpperCase();
+                if (tag === 'TEXTAREA' || el.isContentEditable) return true;
                 var t = (el.type || '').toLowerCase();
                 var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
                 var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                var role = (el.getAttribute('role') || '').toLowerCase();
                 var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                 if (ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6) return false;
                 if (meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit')) return false;
+                if (role === 'searchbox' || role === 'combobox') return true;
+                if (meta.includes('ask') || meta.includes('anything') || meta.includes('message') || meta.includes('prompt') || meta.includes('chat') || meta.includes('search') || meta.includes('imagine')) return true;
                 if (t === 'email' || t === 'tel' || ac === 'email' || ac === 'username' || ac === 'tel' || im === 'email') return true;
                 return meta.includes('mobile number') || meta.includes('phone') || meta.includes('email') || meta.includes('username') || meta.includes('contact');
               };
               var inputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="search"])')
                 .filter(function(el) { return isVis(el) && !el.disabled && !el.readOnly && !isLoginContactInput(el); });
-              var otpPhrases = ['enter your code', 'enter confirmation code', 'enter the confirmation code', 'enter the 6-digit code', 'enter 6-digit code', 'check your email', 'we sent a code', 'verify your email'];
+              var otpNamed = inputs.filter(function(el) {
+                var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                return ac === 'one-time-code' || im === 'numeric' || el.maxLength === 1 || el.maxLength === 6 ||
+                  meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit');
+              });
+              var isMetaAiHome = u.includes('meta.ai') && !u.includes('auth.meta.com') &&
+                (!!document.querySelector('textarea') || body.includes('ask anything') || body.includes('message meta ai') ||
+                  Array.from(document.querySelectorAll('a, button, [role="button"]')).some(function(b) {
+                    var t = (b.innerText || b.textContent || '').trim().toLowerCase();
+                    return t === 'log in' || t === 'sign in';
+                  }));
+              var otpPhrases = ['enter your code', 'enter confirmation code', 'enter the confirmation code', 'enter the 6-digit code', 'enter 6-digit code', 'check your email', 'we sent a code', 'verify your email', 'security code'];
               var hasPhrase = otpPhrases.some(function(p) { return body.includes(p); });
-              return JSON.stringify({ hasInput: inputs.length > 0, hasPhrase: hasPhrase });
+              return JSON.stringify({
+                hasInput: otpNamed.length > 0 || (inputs.length > 0 && !isMetaAiHome && !u.includes('/checkpoints')),
+                hasPhrase: hasPhrase
+              });
             })();
             """.trimIndent()
         )
@@ -4729,11 +4790,648 @@ class WebViewAutomationEngine(
         return res?.optBoolean("loggedIn") == true
     }
 
-    private suspend fun runMetaOtpStep(
-        ctx: CycleContext,
+    private suspend fun isMetaAccountChooserPage(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var u = (window.location.href || '').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var hasChooserText = body.includes('log in with your meta account') ||
+                body.includes('choose an account') ||
+                body.includes('log in to another account') ||
+                body.includes('use another account');
+              var hasMaskedAccount = /\*+@\*+/.test(body) || (u.includes('auth.meta.com') && !!document.querySelector('[aria-label*="settings" i], [aria-label*="Settings" i], svg'));
+              var onAuth = u.includes('auth.meta.com') || u.includes('meta.com');
+              return JSON.stringify({ matched: onAuth && (hasChooserText || (body.includes('log in with your meta') && hasMaskedAccount)) });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("matched") == true
+    }
+
+    private suspend fun isUnauthenticatedMetaAiHome(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var u = (window.location.href || '').toLowerCase();
+              if (!u.includes('meta.ai') || u.includes('auth.meta.com')) return JSON.stringify({ matched: false });
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var blockers = ['enter your code', 'enter confirmation code', 'check your email', 'we sent a code', 'confirm your account', 'edit mobile number', 'confirm that you'];
+              if (blockers.some(function(p) { return body.includes(p); })) return JSON.stringify({ matched: false });
+              var hasLoginBtn = Array.from(document.querySelectorAll('a, button, [role="button"]')).some(function(b) {
+                var r = b.getBoundingClientRect();
+                if (!r || r.width < 20 || r.height < 14) return false;
+                var t = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim().toLowerCase();
+                return t === 'log in' || t === 'login' || t === 'sign in' || t === 'log in or sign up';
+              });
+              return JSON.stringify({ matched: hasLoginBtn });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("matched") == true
+    }
+
+    private suspend fun isConfirmHumanScreen(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var hasHumanText = body.includes("confirm that you're human") ||
+                body.includes("confirm you're human") ||
+                body.includes('confirm that you are human') ||
+                body.includes('confirm you are human') ||
+                body.includes('confirm human');
+              if (!hasHumanText) return JSON.stringify({ matched: false });
+              var hasActionBtn = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')).some(function(b) {
+                var r = b.getBoundingClientRect();
+                if (!r || r.width < 30 || r.height < 20) return false;
+                if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                var t = (b.innerText || b.textContent || b.value || '').trim().toLowerCase();
+                return t === 'continue' || t === 'confirm' || t === 'confirm human';
+              });
+              return JSON.stringify({ matched: hasActionBtn });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("matched") == true
+    }
+
+    private suspend fun isCaptchaChallengeActive(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var u = (window.location.href || '').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return r && r.width > 12 && r.height > 12;
+              };
+              var hasContinueHumanBtn = (body.includes("confirm that you're human") || body.includes("confirm you're human")) &&
+                Array.from(document.querySelectorAll('button, [role="button"]')).some(function(b) {
+                  var r = b.getBoundingClientRect();
+                  var t = (b.innerText || b.textContent || '').trim().toLowerCase();
+                  return r && r.width > 30 && r.height > 20 && !b.disabled && (t === 'continue' || t === 'confirm');
+                });
+              if (hasContinueHumanBtn) return JSON.stringify({ active: false });
+
+              var iframes = Array.from(document.querySelectorAll('iframe')).filter(isVis);
+              var hasLargeCaptchaFrame = iframes.some(function(fr) {
+                var r = fr.getBoundingClientRect();
+                var meta = ((fr.src || '') + ' ' + (fr.title || '') + ' ' + (fr.getAttribute('aria-label') || '')).toLowerCase();
+                var isCaptchaSrc = meta.includes('captcha') || meta.includes('recaptcha') || meta.includes('hcaptcha') ||
+                  meta.includes('turnstile') || meta.includes('arkose') || meta.includes('funcaptcha') ||
+                  meta.includes('bframe') || meta.includes('challenge');
+                return isCaptchaSrc && r.width >= 150 && r.height >= 165;
+              });
+
+              var hasImageGrid = !!document.querySelector('table.rc-imageselect-table, [class*="imageselect" i], [class*="captcha-grid" i], [id*="captcha" i] img, [class*="captcha" i] canvas') ||
+                Array.from(document.querySelectorAll('canvas')).some(function(c) {
+                  var r = c.getBoundingClientRect();
+                  return isVis(c) && r.width >= 120 && r.height >= 100 && (u.includes('checkpoint') || u.includes('captcha') || body.includes('human') || body.includes('puzzle'));
+                });
+
+              var challengePhrases = [
+                'select all images',
+                'select all squares',
+                'click verify once there are none left',
+                'type the characters',
+                'enter the characters you see',
+                'enter the text you see',
+                'solve this puzzle',
+                'visual challenge',
+                'audio challenge',
+                'pick the'
+              ];
+              var hasChallengeText = challengePhrases.some(function(p) { return body.includes(p); });
+
+              var hasUncheckedAnchor = !!document.querySelector('input[type="checkbox"]:not(:checked), [role="checkbox"][aria-checked="false"], .recaptcha-checkbox-border');
+              if (hasChallengeText || hasImageGrid || hasLargeCaptchaFrame) {
+                return JSON.stringify({ active: true });
+              }
+              if ((u.includes('checkpoint') || body.includes('security check')) && !hasUncheckedAnchor &&
+                  (body.includes('captcha') || body.includes("help us confirm it's you"))) {
+                return JSON.stringify({ active: true });
+              }
+              return JSON.stringify({ active: false });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("active") == true
+    }
+
+    private suspend fun findAndClickEmptyCheckbox(): Boolean {
+        val hit = evalJsJson(
+            """
+            (function() {
+              var u = (window.location.href || '').toLowerCase();
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < all.length; i++) {
+                    if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
+                  }
+                };
+                visit(document);
+                return out;
+              };
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return r && r.width > 8 && r.height > 8;
+              };
+              var vv = window.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+
+              var checkboxes = queryDeep('input[type="checkbox"], [role="checkbox"], .recaptcha-checkbox-border, #recaptcha-anchor')
+                .filter(function(el) {
+                  if (!isVis(el) || el.disabled) return false;
+                  if (el.tagName === 'INPUT' && el.checked) return false;
+                  if (el.getAttribute('aria-checked') === 'true') return false;
+                  return true;
+                });
+              if (checkboxes.length > 0) {
+                var cb = checkboxes[0];
+                if (cb.scrollIntoView) cb.scrollIntoView({ block: 'center', behavior: 'auto' });
+                var r = cb.getBoundingClientRect();
+                try { cb.click(); } catch(e) {}
+                return JSON.stringify({
+                  found: true,
+                  mode: 'dom',
+                  cx: r.left + r.width / 2 - ox,
+                  cy: r.top + r.height / 2 - oy,
+                  iw: iw,
+                  ih: ih
+                });
+              }
+
+              var frames = Array.from(document.querySelectorAll('iframe')).filter(isVis);
+              var anchorFrame = frames.find(function(fr) {
+                var r = fr.getBoundingClientRect();
+                if (r.width < 160 || r.height < 38 || r.height > 155) return false;
+                var meta = ((fr.src || '') + ' ' + (fr.title || '') + ' ' + (fr.getAttribute('aria-label') || '')).toLowerCase();
+                return meta.includes('recaptcha') || meta.includes('turnstile') || meta.includes('hcaptcha') ||
+                  meta.includes('captcha') || meta.includes('challenge') || meta.includes('verify') ||
+                  meta.includes('human') || u.includes('checkpoint') || body.includes('human') || body.includes('robot');
+              });
+              if (anchorFrame) {
+                if (anchorFrame.scrollIntoView) anchorFrame.scrollIntoView({ block: 'center', behavior: 'auto' });
+                var fr = anchorFrame.getBoundingClientRect();
+                return JSON.stringify({
+                  found: true,
+                  mode: 'iframe',
+                  cx: fr.left + Math.min(30, fr.width * 0.14) - ox,
+                  cy: fr.top + fr.height / 2 - oy,
+                  iw: iw,
+                  ih: ih
+                });
+              }
+              return JSON.stringify({ found: false });
+            })();
+            """.trimIndent()
+        )
+        if (hit?.optBoolean("found") != true) return false
+        val cx = hit.optDouble("cx", -1.0)
+        val cy = hit.optDouble("cy", -1.0)
+        val iw = hit.optDouble("iw", 0.0)
+        val ih = hit.optDouble("ih", 0.0)
+        if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+            tapWebViewAtCssPoint(cx, cy, iw, ih)
+        }
+        return true
+    }
+
+    private suspend fun clearAuthSessionAndOpenWaterfall(
+        logOutFromChooserFirst: Boolean,
         onLog: (String, Boolean) -> Unit
     ) {
-        // Phase 1: Ensure we reach Meta AI's OTP screen or edit-email dialog (or detect clean direct login)
+        if (logOutFromChooserFirst) {
+            // Try tapping gear icon -> Log out / Remove account if on "Log in with your Meta Account"
+            val gearRes = evalJsJson(
+                """
+                (function() {
+                  var isVis = function(el) {
+                    if (!el || !el.isConnected) return false;
+                    var r = el.getBoundingClientRect();
+                    return r && r.width > 12 && r.height > 12;
+                  };
+                  var btns = Array.from(document.querySelectorAll('a, button, [role="button"]')).filter(isVis);
+                  var gear = btns.find(function(b) {
+                    var al = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '') + ' ' + (b.innerText || '')).toLowerCase();
+                    if (al.includes('setting') || al.includes('manage') || al.includes('menu') || al.includes('options')) return true;
+                    var r = b.getBoundingClientRect();
+                    return !!b.querySelector('svg') && r.top < window.innerHeight * 0.45 && r.left > window.innerWidth * 0.65;
+                  });
+                  if (!gear) return JSON.stringify({ ok: false });
+                  var r = gear.getBoundingClientRect();
+                  var vv = window.visualViewport;
+                  var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                  var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                  try { gear.click(); } catch(e) {}
+                  return JSON.stringify({ ok: true, cx: r.left + r.width / 2, cy: r.top + r.height / 2, iw: iw, ih: ih });
+                })();
+                """.trimIndent()
+            )
+            if (gearRes?.optBoolean("ok") == true) {
+                waitTick(220L)
+                val logoutClicked = runCatching {
+                    clickElement(listOf("Log out", "Remove account", "Log out of all accounts", "Sign out"), 900L)
+                }.isSuccess
+                if (logoutClicked) {
+                    waitTick(350L)
+                    runCatching { clickElement(listOf("Log out", "Remove", "Confirm"), 600L) }
+                    waitTick(250L)
+                }
+            }
+        }
+
+        onLog("Clearing previous session data & opening auth.meta.com/?waterfall_id...", false)
+        wipeSessionAndCookies(loadStandbyAfterWipe = false, forceCookieWipe = multiProfileActive || allowSharedCookieWipe())
+        if (!multiProfileActive) {
+            withContext(Dispatchers.Main) {
+                val cm = activeCookieManager()
+                val authUrls = listOf(
+                    "https://auth.meta.com",
+                    "https://login.meta.com",
+                    "https://accountscenter.meta.com",
+                    "https://www.meta.com",
+                    "https://www.meta.ai"
+                )
+                for (u in authUrls) {
+                    val hdr = runCatching { cm.getCookie(u) }.getOrNull().orEmpty()
+                    if (hdr.isNotBlank()) {
+                        hdr.split(";").forEach { pair ->
+                            val k = pair.substringBefore("=").trim()
+                            if (k.isNotEmpty()) {
+                                runCatching { cm.setCookie(u, "$k=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/") }
+                                runCatching { cm.setCookie(u, "$k=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.meta.com; Path=/") }
+                                runCatching { cm.setCookie(u, "$k=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.meta.ai; Path=/") }
+                            }
+                        }
+                    }
+                }
+                runCatching { cm.flush() }
+            }
+        }
+        navigateAndWait("https://auth.meta.com/?waterfall_id", 280L)
+    }
+
+    private suspend fun runReloginAndCheckpointFlow(
+        ctx: CycleContext,
+        logOutFirst: Boolean,
+        targetUrlAfter: String?,
+        onStepChanged: (AutomationStep) -> Unit,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        val loginEmail = ctx.email.ifBlank { ctx.initialHotmail }
+        if (loginEmail.isBlank()) {
+            throw IllegalStateException("No account email stored for Meta re-login flow")
+        }
+
+        onStepChanged(AutomationStep.RELOGIN_CHECKPOINT)
+        if (logOutFirst) {
+            clearAuthSessionAndOpenWaterfall(logOutFromChooserFirst = true, onLog = onLog)
+        }
+
+        var deadline = System.currentTimeMillis() + 90_000L
+        var lastCheckboxTapMs = 0L
+        var chooserClearCount = 0
+        var saveFailCount = 0
+        var loggedInStreak = 0
+        val submitBtnTargets = listOf("Continue", "Log in", "Login", "Next", "Submit", "button[type=\"submit\"]")
+
+        while (System.currentTimeMillis() < deadline) {
+            checkNotStopped()
+            if (isPageLoading) waitForLoadingToFinish(2_200L)
+            recoverFromNetworkErrorIfNeeded(onLog)
+
+            val (limited, reason) = detectRateLimitOrBlock()
+            if (limited) throw IllegalStateException("Rate limit detected ($reason)")
+
+            val curUrl = getWebViewUrl().lowercase()
+
+            // Exit when authenticated in Accounts Center (for 2FA)
+            if (targetUrlAfter != null &&
+                curUrl.contains("accountscenter.meta.com") &&
+                !curUrl.contains("auth.meta.com") &&
+                !isConfirmHumanScreen() &&
+                !isCaptchaChallengeActive()
+            ) {
+                loggedInStreak++
+                if (loggedInStreak >= 2) {
+                    if (!curUrl.contains("two_factor")) {
+                        navigateAndWait(targetUrlAfter, 300L)
+                    }
+                    onLog("Meta re-login completed; continuing 2FA setup...", false)
+                    return
+                }
+                waitTick(280L)
+                continue
+            }
+
+            // Exit when authenticated on Meta AI (post-OTP recovery)
+            if (targetUrlAfter == null && isMetaLoggedInWithoutOtp()) {
+                loggedInStreak++
+                if (loggedInStreak >= 2) {
+                    onLog("Meta session verified! Proceeding to 2FA...", false)
+                    return
+                }
+                waitTick(300L)
+                continue
+            }
+            loggedInStreak = 0
+
+            // Cookie banners
+            val cookieBtn = waitForElement(
+                listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
+                90L
+            )
+            if (cookieBtn != null) {
+                runCatching { clickElement(listOf(cookieBtn), 1000L) }
+                waitTick(250L)
+                continue
+            }
+
+            // "Save your login info?" -> Save (video 00:23-00:25)
+            val saveInfoVisible = waitForElement(listOf("Save your login info", "Save info", "Save login"), 95L) != null
+            if (saveInfoVisible) {
+                val saveTarget = if (saveFailCount < 2) listOf("Save") else listOf("Not now", "Save")
+                val res = runCatching { clickElement(saveTarget, 1200L) }.getOrNull()
+                if (res != null) {
+                    val cx = res.optDouble("cx", -1.0)
+                    val cy = res.optDouble("cy", -1.0)
+                    val iw = res.optDouble("iw", 0.0)
+                    val ih = res.optDouble("ih", 0.0)
+                    waitTick(260L)
+                    if (waitForElement(listOf("Save your login info"), 90L) != null && cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                    }
+                }
+                saveFailCount++
+                onLog("Handled Save your login info prompt.", false)
+                waitTick(450L)
+                continue
+            }
+
+            // "Continue as ..."
+            if (waitForElement(listOf("Continue as"), 90L) != null) {
+                val res = runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }.getOrNull()
+                waitTick(250L)
+                if (res != null && waitForElement(listOf("Continue as"), 90L) != null) {
+                    val cx = res.optDouble("cx", -1.0)
+                    val cy = res.optDouble("cy", -1.0)
+                    val iw = res.optDouble("iw", 0.0)
+                    val ih = res.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) tapWebViewAtCssPoint(cx, cy, iw, ih)
+                }
+                waitTick(350L)
+                continue
+            }
+
+            // Checkpoint Stage 1: "Confirm that you're human" -> Continue / Confirm
+            if (isConfirmHumanScreen()) {
+                onLog("Confirm Human screen detected — clicking Continue/Confirm...", false)
+                val btnTargets = listOf("Continue", "Confirm", "Confirm human", "button[type=\"submit\"]")
+                val res = runCatching { clickElement(btnTargets, 1400L) }.getOrNull()
+                waitTick(320L)
+                if (isConfirmHumanScreen() && res != null) {
+                    val fresh = measureElementCenter(btnTargets)?.takeIf { it.optBoolean("ok") } ?: res
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                    }
+                }
+                waitTick(750L)
+                continue
+            }
+
+            // Checkpoint Stage 3: Captcha challenge -> PAUSE for manual user solve
+            if (isCaptchaChallengeActive()) {
+                onStepChanged(AutomationStep.MANUAL_CAPTCHA)
+                onLog("Captcha appeared on Tab $tabNumber — paused for manual solve...", false)
+                val captchaDeadline = System.currentTimeMillis() + 300_000L
+                while (System.currentTimeMillis() < captchaDeadline) {
+                    checkNotStopped()
+                    delay(1_000L)
+                    if (!isCaptchaChallengeActive()) {
+                        waitTick(550L)
+                        if (!isCaptchaChallengeActive()) break
+                    }
+                }
+                if (isCaptchaChallengeActive()) {
+                    throw IllegalStateException("Timed out waiting for manual Captcha solve")
+                }
+                onStepChanged(AutomationStep.RELOGIN_CHECKPOINT)
+                onLog("Captcha solved! Resuming Meta flow...", false)
+                deadline = System.currentTimeMillis() + 70_000L
+                continue
+            }
+
+            // Checkpoint Stage 2: Empty checkbox ("kali box")
+            val nowMs = System.currentTimeMillis()
+            if ((nowMs - lastCheckboxTapMs) > 3_800L && findAndClickEmptyCheckbox()) {
+                lastCheckboxTapMs = System.currentTimeMillis()
+                onLog("Clicked human verification checkbox; waiting for Captcha/next screen...", false)
+                waitTick(1_250L)
+                continue
+            }
+
+            // Screenshot 1 recovery: dark meta.ai home with top-right "Log in" button
+            if (isUnauthenticatedMetaAiHome()) {
+                onLog("Meta AI shows Log in button — tapping Log in to continue...", false)
+                val loginTargets = listOf("a[href*=\"auth.meta.com\"]", "Log in", "Login", "Sign in", "Log in or sign up")
+                val res = runCatching { clickElement(loginTargets, 1400L) }.getOrNull()
+                waitTick(300L)
+                if (isUnauthenticatedMetaAiHome() && res != null) {
+                    val cx = res.optDouble("cx", -1.0)
+                    val cy = res.optDouble("cy", -1.0)
+                    val iw = res.optDouble("iw", 0.0)
+                    val ih = res.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) tapWebViewAtCssPoint(cx, cy, iw, ih)
+                }
+                waitTick(450L)
+                continue
+            }
+
+            // Screenshot 2 recovery: "Log in with your Meta Account" chooser
+            if (isMetaAccountChooserPage()) {
+                val altAccountBtn = waitForElement(
+                    listOf("Log in to another account", "Use another account", "Switch account", "Create new account"),
+                    120L
+                )
+                if (altAccountBtn != null) {
+                    runCatching { clickElement(listOf(altAccountBtn), 1200L) }
+                    waitTick(450L)
+                    continue
+                }
+                if (chooserClearCount < 2) {
+                    chooserClearCount++
+                    clearAuthSessionAndOpenWaterfall(logOutFromChooserFirst = true, onLog = onLog)
+                    waitTick(500L)
+                    continue
+                }
+            }
+
+            // Video 00:14-00:22: Password input screen
+            if (waitForElement(listOf("input[type=\"password\"]", "Enter your password", "Password"), 110L) != null) {
+                if (fillPasswordFieldIfVisible()) {
+                    onLog("Filled account password — clicking Continue...", false)
+                    waitTick(180L)
+                    val clickRes = runCatching { clickElement(submitBtnTargets, 1400L) }.getOrNull()
+                    waitTick(320L)
+                    if (waitForElement(listOf("input[type=\"password\"]"), 110L) != null && clickRes != null) {
+                        val fresh = measureElementCenter(submitBtnTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                        val cx = fresh.optDouble("cx", -1.0)
+                        val cy = fresh.optDouble("cy", -1.0)
+                        val iw = fresh.optDouble("iw", 0.0)
+                        val ih = fresh.optDouble("ih", 0.0)
+                        if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                            tapWebViewAtCssPoint(cx, cy, iw, ih)
+                        }
+                    }
+                    waitTick(650L)
+                    continue
+                }
+            }
+
+            // Video 00:12-00:13: "Check your emails" -> click "Enter password instead"
+            val enterPwdInstead = waitForElement(
+                listOf("Enter password instead", "Use password instead", "Log in with password"),
+                110L
+            )
+            if (enterPwdInstead != null) {
+                onLog("Clicking Enter password instead...", false)
+                val res = runCatching { clickElement(listOf(enterPwdInstead), 1400L) }.getOrNull()
+                waitTick(280L)
+                if (waitForElement(listOf("Enter password instead"), 110L) != null && res != null) {
+                    val fresh = measureElementCenter(listOf(enterPwdInstead))?.takeIf { it.optBoolean("ok") } ?: res
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                    }
+                }
+                waitTick(450L)
+                continue
+            }
+
+            // Video 00:04-00:11: "What's your mobile number or email address?" -> fill account email + Continue
+            if (waitForElement(EMAIL_INPUT_SELECTORS, 110L) != null) {
+                onLog("Entering Meta account email ($loginEmail)...", false)
+                fillInput(EMAIL_INPUT_SELECTORS, loginEmail)
+                waitTick(180L)
+                val clickRes = runCatching { clickElement(submitBtnTargets, 1400L) }.getOrNull()
+                waitTick(320L)
+                if (waitForElement(EMAIL_INPUT_SELECTORS, 110L) != null && clickRes != null) {
+                    val fresh = measureElementCenter(submitBtnTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                    }
+                }
+                waitTick(550L)
+                continue
+            }
+
+            // Video 00:00-00:03: "Log in or create an account" -> "Use mobile number or email address"
+            val mobileOrEmailOption = waitForElement(
+                listOf(
+                    "Use mobile number or email address",
+                    "Use mobile number or email",
+                    "Use phone number or email",
+                    "Use email address",
+                    "Continue with mobile number or email",
+                    "Continue with email"
+                ),
+                120L
+            )
+            if (mobileOrEmailOption != null) {
+                onLog("Selecting Use mobile number or email address...", false)
+                val res = runCatching { clickElement(listOf(mobileOrEmailOption), 1400L) }.getOrNull()
+                waitTick(280L)
+                if (waitForElement(EMAIL_INPUT_SELECTORS, 120L) == null && res != null) {
+                    val fresh = measureElementCenter(listOf(mobileOrEmailOption))?.takeIf { it.optBoolean("ok") } ?: res
+                    val cx = fresh.optDouble("cx", -1.0)
+                    val cy = fresh.optDouble("cy", -1.0)
+                    val iw = fresh.optDouble("iw", 0.0)
+                    val ih = fresh.optDouble("ih", 0.0)
+                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                        tapWebViewAtCssPoint(cx, cy, iw, ih)
+                    }
+                }
+                waitTick(450L)
+                continue
+            }
+
+            // Fallback: OTP requested with no password option during relogin
+            if (isMetaOtpInputPresent() && ctx.token.isNotBlank() && ctx.email.isNotBlank()) {
+                val otpCode = tempMailClient.waitForCode(
+                    email = ctx.email,
+                    token = ctx.token,
+                    timeoutMs = 35_000L,
+                    excludeIds = ctx.preOtpMailIds,
+                    isAborted = { isStopped }
+                )
+                if (otpCode != null) {
+                    onLog("Received relogin OTP: $otpCode — filling...", false)
+                    fillOtpCode(otpCode)
+                    runCatching { clickElement(listOf("Confirm", "Continue", "Next", "Submit"), 1200L) }
+                    waitTick(500L)
+                    continue
+                }
+            }
+
+            waitTick(240L)
+        }
+
+        if (targetUrlAfter != null) {
+            navigateAndWait(targetUrlAfter, 350L)
+            if (!getWebViewUrl().contains("accountscenter.meta.com", ignoreCase = true) || isMetaAccountChooserPage()) {
+                throw IllegalStateException("Meta re-login flow did not reach Accounts Center")
+            }
+            return
+        }
+        if (!isMetaLoggedInWithoutOtp()) {
+            throw IllegalStateException("Meta re-login flow timed out")
+        }
+    }
+
+    private suspend fun runMetaOtpStep(
+        ctx: CycleContext,
+        onStepChanged: (AutomationStep) -> Unit,
+        onLog: (String, Boolean) -> Unit
+    ) {
+        // Phase 1: Ensure we reach Meta AI's OTP screen or edit-email dialog (or detect clean direct login / recovery screen)
         var loggedInStreak = 0
         val waitInputDeadline = System.currentTimeMillis() + POLL_ELEMENT_MS
         var otpScreenReady = false
@@ -4744,6 +5442,22 @@ class WebViewAutomationEngine(
             recoverFromNetworkErrorIfNeeded(onLog)
             val (limited, reason) = detectRateLimitOrBlock()
             if (limited) throw IllegalStateException("Rate limit detected ($reason)")
+
+            if (isConfirmHumanScreen() || isCaptchaChallengeActive() ||
+                isMetaAccountChooserPage() || isUnauthenticatedMetaAiHome() ||
+                waitForElement(listOf("Enter password instead", "Save your login info?"), 80L) != null
+            ) {
+                onLog("Auth/checkpoint screen detected before OTP — completing with account email...", false)
+                runReloginAndCheckpointFlow(
+                    ctx = ctx,
+                    logOutFirst = isMetaAccountChooserPage(),
+                    targetUrlAfter = null,
+                    onStepChanged = onStepChanged,
+                    onLog = onLog
+                )
+                onStepChanged(AutomationStep.VERIFY_META_OTP)
+                return
+            }
 
             if (isEditEmailInputVisible()) {
                 editScreenAlreadyOpen = true
@@ -4804,6 +5518,19 @@ class WebViewAutomationEngine(
         if (!otpScreenReady) {
             if (isMetaLoggedInWithoutOtp()) {
                 onLog("Meta AI session active; proceeding to 2FA setup...", false)
+                return
+            }
+            if (isConfirmHumanScreen() || isCaptchaChallengeActive() ||
+                isMetaAccountChooserPage() || isUnauthenticatedMetaAiHome()
+            ) {
+                runReloginAndCheckpointFlow(
+                    ctx = ctx,
+                    logOutFirst = isMetaAccountChooserPage(),
+                    targetUrlAfter = null,
+                    onStepChanged = onStepChanged,
+                    onLog = onLog
+                )
+                onStepChanged(AutomationStep.VERIFY_META_OTP)
                 return
             }
             throw IllegalStateException("Meta AI OTP input screen did not appear")
@@ -5068,6 +5795,30 @@ class WebViewAutomationEngine(
                 doneStreak = 0
             }
 
+            // Post-OTP redirect to "Log in with your Meta Account", dark meta.ai with "Log in", or Confirm Human / Checkbox / Captcha
+            if (!isMetaOtpInputPresent() &&
+                (isConfirmHumanScreen() || isCaptchaChallengeActive() ||
+                    isMetaAccountChooserPage() || isUnauthenticatedMetaAiHome() ||
+                    waitForElement(
+                        listOf("Enter password instead", "Save your login info?", "Use mobile number or email address", "Log in or create an account"),
+                        90L
+                    ) != null)
+            ) {
+                waitTick(450L)
+                if (!isMetaLoggedInWithoutOtp() && !isMetaOtpInputPresent()) {
+                    onLog("Post-OTP login/checkpoint detected on Tab $tabNumber — continuing with ${ctx.email}...", false)
+                    runReloginAndCheckpointFlow(
+                        ctx = ctx,
+                        logOutFirst = isMetaAccountChooserPage(),
+                        targetUrlAfter = null,
+                        onStepChanged = onStepChanged,
+                        onLog = onLog
+                    )
+                    onStepChanged(AutomationStep.VERIFY_META_OTP)
+                    return
+                }
+            }
+
             if (waitForElement(listOf("Continue as"), 120L) != null) {
                 val contAs = runCatching { clickElement(listOf("Continue as", "Continue"), 1200L) }.getOrNull()
                 waitTick(250L)
@@ -5146,6 +5897,20 @@ class WebViewAutomationEngine(
             waitTick(240L)
         }
 
+        if (isConfirmHumanScreen() || isCaptchaChallengeActive() ||
+            isMetaAccountChooserPage() || isUnauthenticatedMetaAiHome()
+        ) {
+            runReloginAndCheckpointFlow(
+                ctx = ctx,
+                logOutFirst = isMetaAccountChooserPage(),
+                targetUrlAfter = null,
+                onStepChanged = onStepChanged,
+                onLog = onLog
+            )
+            onStepChanged(AutomationStep.VERIFY_META_OTP)
+            return
+        }
+
         if (isMetaLoggedInWithoutOtp() || !isMetaOtpInputPresent()) {
             onLog("Meta AI OTP step completed.", false)
             return
@@ -5156,12 +5921,43 @@ class WebViewAutomationEngine(
     private suspend fun runSms2FaStep(
         step: AutomationStep,
         ctx: CycleContext,
+        onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit
     ) {
         when (step) {
             AutomationStep.OPEN_2FA_URL -> {
                 onLog("Opening Accounts Center 2FA...", false)
-                navigateAndWait("https://accountscenter.meta.com/password_and_security/two_factor", 240L)
+                val twoFaUrl = "https://accountscenter.meta.com/password_and_security/two_factor"
+                navigateAndWait(twoFaUrl, 320L)
+                waitTick(420L)
+                if (isPageLoading) waitForLoadingToFinish(2_500L)
+
+                val uNow = getWebViewUrl().lowercase()
+                val needsAuthRelogin = uNow.contains("auth.meta.com") ||
+                    isMetaAccountChooserPage() ||
+                    isConfirmHumanScreen() ||
+                    isCaptchaChallengeActive() ||
+                    waitForElement(
+                        listOf(
+                            "Log in with your Meta Account",
+                            "Log in or create an account",
+                            "Use mobile number or email address",
+                            "Enter password instead",
+                            "Save your login info"
+                        ),
+                        150L
+                    ) != null
+                if (needsAuthRelogin) {
+                    onLog("2FA redirected to Meta Login — logging out, clearing session & opening auth.meta.com/?waterfall_id...", false)
+                    runReloginAndCheckpointFlow(
+                        ctx = ctx,
+                        logOutFirst = true,
+                        targetUrlAfter = twoFaUrl,
+                        onStepChanged = onStepChanged,
+                        onLog = onLog
+                    )
+                    onStepChanged(AutomationStep.OPEN_2FA_URL)
+                }
             }
 
             AutomationStep.CLICK_GET_STARTED -> {
@@ -5188,11 +5984,33 @@ class WebViewAutomationEngine(
                     "Enter your phone number",
                     "Add a phone number"
                 )
-                val deadline = System.currentTimeMillis() + LONG_POLL_MS
+                var deadline = System.currentTimeMillis() + LONG_POLL_MS
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
                     if (waitForElement(smsMethodTargets + phoneTargets, 110L) != null) {
                         return
+                    }
+                    val uNow = getWebViewUrl().lowercase()
+                    if (uNow.contains("auth.meta.com") ||
+                        isMetaAccountChooserPage() ||
+                        isConfirmHumanScreen() ||
+                        isCaptchaChallengeActive() ||
+                        waitForElement(
+                            listOf("Log in with your Meta Account", "Log in or create an account", "Use mobile number or email address"),
+                            90L
+                        ) != null
+                    ) {
+                        onLog("2FA session requires Meta re-login — logging out & running waterfall_id flow...", false)
+                        runReloginAndCheckpointFlow(
+                            ctx = ctx,
+                            logOutFirst = true,
+                            targetUrlAfter = "https://accountscenter.meta.com/password_and_security/two_factor",
+                            onStepChanged = onStepChanged,
+                            onLog = onLog
+                        )
+                        onStepChanged(AutomationStep.CLICK_GET_STARTED)
+                        deadline = System.currentTimeMillis() + LONG_POLL_MS
+                        continue
                     }
                     if (waitForElement(qrScreenTargets, 95L) != null) {
                         onLog("Detected Authenticator QR screen during Get Started; returning to 2FA methods...", false)

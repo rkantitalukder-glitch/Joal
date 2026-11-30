@@ -23,7 +23,6 @@ class LocalAccountStore(private val context: Context) {
         val ACCOUNT_PASSWORD = stringPreferencesKey("account_password")
         val SELECTED_COUNTRY = stringPreferencesKey("selected_country")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
-        val ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
         val TELEGRAM_JOINED_URL = stringPreferencesKey("telegram_joined_url")
     }
 
@@ -33,10 +32,6 @@ class LocalAccountStore(private val context: Context) {
 
     val selectedCountry: Flow<Country2Fa> = context.autoTaskDataStore.data.map { prefs ->
         Country2Fa.fromCode(prefs[Keys.SELECTED_COUNTRY])
-    }
-
-    val activeLicenseKey: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
-        prefs[Keys.ACTIVE_LICENSE_KEY] ?: ""
     }
 
     val joinedTelegramUrl: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
@@ -56,12 +51,6 @@ class LocalAccountStore(private val context: Context) {
     suspend fun saveCountry(country: Country2Fa) {
         context.autoTaskDataStore.edit { prefs ->
             prefs[Keys.SELECTED_COUNTRY] = country.code
-        }
-    }
-
-    suspend fun saveActiveLicenseKey(keyCode: String) {
-        context.autoTaskDataStore.edit { prefs ->
-            prefs[Keys.ACTIVE_LICENSE_KEY] = keyCode.trim().uppercase()
         }
     }
 
